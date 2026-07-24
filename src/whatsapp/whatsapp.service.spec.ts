@@ -2,10 +2,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
 import { WhatsappService } from './whatsapp.service';
+import { GeminiService } from '../gemini/gemini.service';
 
 describe('WhatsappService', () => {
   let service: WhatsappService;
-  let configService: ConfigService;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -23,11 +23,18 @@ describe('WhatsappService', () => {
             }),
           },
         },
+        {
+          provide: GeminiService,
+          useValue: {
+            generateShoppingResponse: jest
+              .fn()
+              .mockResolvedValue('Here are some product recommendations!'),
+          },
+        },
       ],
     }).compile();
 
     service = module.get<WhatsappService>(WhatsappService);
-    configService = module.get<ConfigService>(ConfigService);
   });
 
   describe('verifyWebhook', () => {

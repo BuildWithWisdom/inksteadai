@@ -4,9 +4,11 @@ import {
   Post,
   Body,
   Query,
+  Res,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { WhatsappService } from './whatsapp.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import type { WhatsAppWebhookPayload } from './interfaces/whatsapp.interface';
@@ -26,10 +28,17 @@ export class WhatsappController {
 
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
-  async handleWebhook(
-    @Body() payload: WhatsAppWebhookPayload,
-  ): Promise<{ status: string }> {
-    return this.whatsappService.handleIncomingWebhook(payload);
+  handleWebhook(@Body() payload: WhatsAppWebhookPayload): { status: string } {
+    void this.whatsappService.handleIncomingWebhook(payload);
+    return { status: 'EVENT_RECEIVED' };
+  }
+
+  @Get('image-proxy')
+  async proxyImage(
+    @Query('url') imageUrl: string,
+    @Res() res: Response,
+  ): Promise<void> {
+    await this.whatsappService.proxyAndConvertImage(imageUrl, res);
   }
 
   @Post('send')
