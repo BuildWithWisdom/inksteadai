@@ -6,6 +6,12 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "kv_namespaces": [
+    {
+      "binding": "INKSTEAD_KV",
+      "id": "inkstead_kv_namespace"
+    }
+  ],
   "observability": {
     "enabled": true
   }

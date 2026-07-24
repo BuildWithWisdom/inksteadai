@@ -1,6 +1,7 @@
 export type UserOnboardingState =
   | 'AWAITING_NAME'
-  | 'AWAITING_PREFERENCES'
+  | 'AWAITING_STORE'
+  | 'AWAITING_CATEGORY'
   | 'ACTIVE';
 
 export interface UserAccount {
@@ -8,8 +9,9 @@ export interface UserAccount {
   name?: string;
   state: UserOnboardingState;
   isRegistered: boolean;
-  preferredBrands: string[];
-  preferredCategories: string[];
+  preferredStores?: string[];
+  preferredBrands?: string[];
+  preferredCategories?: string[];
   sizePreference?: string;
   location?: string;
   createdAt: number;

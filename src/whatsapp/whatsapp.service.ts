@@ -1,4 +1,3 @@
-import sharp from 'sharp';
 import { QwenService } from '../qwen/qwen.service';
 import { UserService } from '../user/user.service';
 import { ConfigHelper } from '../common/config';
@@ -63,18 +62,15 @@ export class WhatsappService {
 
       const arrayBuffer = await response.arrayBuffer();
       const inputBuffer = Buffer.from(arrayBuffer);
-
-      const jpegBuffer = await sharp(inputBuffer)
-        .jpeg({ quality: 85 })
-        .toBuffer();
+      const contentType = response.headers.get('content-type') ?? 'image/jpeg';
 
       return {
-        buffer: jpegBuffer,
+        buffer: inputBuffer,
         status: 200,
-        contentType: 'image/jpeg',
+        contentType,
       };
     } catch (err) {
-      console.error(`Error converting WebP image to JPEG: ${String(err)}`);
+      console.error(`Error proxying image: ${String(err)}`);
       return { status: 500 };
     }
   }
@@ -166,72 +162,108 @@ export class WhatsappService {
       const buttonId = (message as any).interactive?.button_reply?.id;
       const contactName = value?.contacts?.[0]?.profile?.name ?? 'User';
 
-      console.log(`[WhatsappService] Received text message from ${sender}: ${text}`);
+      console.log(`[WhatsappService] Received text message from ${sender} (${contactName}): ${text}`);
 
-      const account = this.userService.createOrGetAccount(sender);
+      let account = await this.userService.getAccountAsync(sender);
 
-      if (account.state === 'AWAITING_NAME') {
-        const userName = text.length > 0 ? text : contactName;
-        this.userService.updateAccount(sender, {
-          name: userName,
-          state: 'ACTIVE',
-        });
-
-        await this.sendInteractiveButtons(
-          sender,
-          `Nice to meet you, ${userName}! Your Inkstead account is all set up. What items or brands do you usually shop for?`,
-          [
-            { id: 'btn_phones_tech', title: 'Phones & Tech' },
-            { id: 'btn_fashion_shoes', title: 'Fashion & Shoes' },
-            { id: 'btn_skip_onboarding', title: 'Skip for now' },
-          ],
-        );
-        return { status: 'EVENT_RECEIVED' };
-      }
-
-      if (
-        buttonId === 'btn_phones_tech' ||
-        buttonId === 'btn_fashion_shoes' ||
-        buttonId === 'btn_skip_onboarding' ||
-        text === 'Phones & Tech' ||
-        text === 'Fashion & Shoes' ||
-        text === 'Skip for now'
-      ) {
-        let categoryPreference = 'General Shopping';
-        if (buttonId === 'btn_phones_tech' || text === 'Phones & Tech') {
-          categoryPreference = 'Phones & Tech';
-        } else if (buttonId === 'btn_fashion_shoes' || text === 'Fashion & Shoes') {
-          categoryPreference = 'Fashion & Shoes';
+      if (!account || !account.isRegistered) {
+        if (!account) {
+          account = await this.userService.createOrGetAccountAsync(sender);
         }
 
-        const existingCategories = account.preferredCategories ?? [];
-        if (!existingCategories.includes(categoryPreference) && categoryPreference !== 'General Shopping') {
-          existingCategories.push(categoryPreference);
+        if (account.state === 'AWAITING_NAME') {
+          if (!account.name && text.length > 0 && text.toLowerCase() !== 'hi' && text.toLowerCase() !== 'hello') {
+            account = await this.userService.updateAccountAsync(sender, {
+              name: text,
+              state: 'AWAITING_STORE',
+            });
+
+            await this.sendInteractiveButtons(
+              sender,
+              `Nice to meet you, ${text}! Which online stores do you prefer to shop from?`,
+              [
+                { id: 'btn_store_jumia', title: 'Jumia' },
+                { id: 'btn_store_konga', title: 'Konga' },
+                { id: 'btn_store_all', title: 'All Stores' },
+              ],
+            );
+            return { status: 'EVENT_RECEIVED' };
+          } else {
+            await this.sendMessage({
+              recipientPhone: sender,
+              messageText: 'Welcome to Inkstead! What preferred name should I call you?',
+            });
+            return { status: 'EVENT_RECEIVED' };
+          }
         }
 
-        this.userService.updateAccount(sender, {
-          isRegistered: true,
-          preferredCategories: existingCategories,
-        });
+        if (account.state === 'AWAITING_STORE') {
+          let preferredStores: string[] = [];
+          if (buttonId === 'btn_store_jumia' || text.toLowerCase() === 'jumia') {
+            preferredStores = ['Jumia'];
+          } else if (buttonId === 'btn_store_konga' || text.toLowerCase() === 'konga') {
+            preferredStores = ['Konga'];
+          } else if (buttonId === 'btn_store_all' || text.toLowerCase() === 'all stores') {
+            preferredStores = ['All Stores'];
+          } else {
+            preferredStores = text.split(/,|&|\s+/).filter((s) => s.length > 1);
+          }
 
-        const welcomeName = account.name ?? 'there';
-        const confirmMsg =
-          categoryPreference !== 'General Shopping'
-            ? `Awesome, ${welcomeName}! I've saved your preference for ${categoryPreference}. What product can I help you find today?`
-            : `All set, ${welcomeName}! What product can I help you find today?`;
+          account = await this.userService.updateAccountAsync(sender, {
+            preferredStores,
+            state: 'AWAITING_CATEGORY',
+          });
 
-        await this.sendMessage({
-          recipientPhone: sender,
-          messageText: confirmMsg,
-        });
-        return { status: 'EVENT_RECEIVED' };
+          await this.sendInteractiveButtons(
+            sender,
+            'Got it! What item categories are you most interested in?',
+            [
+              { id: 'btn_phones_tech', title: 'Phones & Tech' },
+              { id: 'btn_fashion_shoes', title: 'Fashion & Shoes' },
+              { id: 'btn_skip_onboarding', title: 'Skip for now' },
+            ],
+          );
+          return { status: 'EVENT_RECEIVED' };
+        }
+
+        if (account.state === 'AWAITING_CATEGORY') {
+          let categoryPreference = 'General Shopping';
+          if (buttonId === 'btn_phones_tech' || text === 'Phones & Tech') {
+            categoryPreference = 'Phones & Tech';
+          } else if (buttonId === 'btn_fashion_shoes' || text === 'Fashion & Shoes') {
+            categoryPreference = 'Fashion & Shoes';
+          }
+
+          const existingCategories = account.preferredCategories ?? [];
+          if (!existingCategories.includes(categoryPreference) && categoryPreference !== 'General Shopping') {
+            existingCategories.push(categoryPreference);
+          }
+
+          account = await this.userService.updateAccountAsync(sender, {
+            isRegistered: true,
+            state: 'ACTIVE',
+            preferredCategories: existingCategories,
+          });
+
+          const userName = account.name ?? contactName;
+          const confirmMsg =
+            categoryPreference !== 'General Shopping'
+              ? `Awesome, ${userName}! Your account is completely set up with preferences for ${categoryPreference}. What product can I help you find today?`
+              : `All set, ${userName}! What product can I help you find today?`;
+
+          await this.sendMessage({
+            recipientPhone: sender,
+            messageText: confirmMsg,
+          });
+          return { status: 'EVENT_RECEIVED' };
+        }
       }
 
-      this.userService.addChatTurn(sender, 'user', text);
+      await this.userService.addChatTurnAsync(sender, 'user', text);
 
       const aiResponse = await this.qwenService.generateShoppingResponse(sender, text);
 
-      this.userService.addChatTurn(sender, 'assistant', aiResponse);
+      await this.userService.addChatTurnAsync(sender, 'assistant', aiResponse);
 
       const productItems = aiResponse
         .split('===PRODUCT_ITEM===')
