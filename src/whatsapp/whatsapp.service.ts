@@ -1,30 +1,24 @@
-import {
-  Injectable,
-  Logger,
-  InternalServerErrorException,
-  ForbiddenException,
-} from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
-import type { Response } from 'express';
 import sharp from 'sharp';
 import { QwenService } from '../qwen/qwen.service';
 import { UserService } from '../user/user.service';
-import { SendMessageDto } from './dto/send-message.dto';
+import { ConfigHelper } from '../common/config';
 import { WhatsAppWebhookPayload } from './interfaces/whatsapp.interface';
 
-@Injectable()
+export interface SendMessageDto {
+  recipientPhone: string;
+  messageText: string;
+}
+
 export class WhatsappService {
-  private readonly logger = new Logger(WhatsappService.name);
   private readonly processedMessageIds = new Set<string>();
 
   constructor(
-    private readonly configService: ConfigService,
     private readonly qwenService: QwenService,
     private readonly userService: UserService,
   ) {}
 
   private async getPublicUrl(): Promise<string> {
-    const envUrl = this.configService.get<string>('APP_PUBLIC_URL');
+    const envUrl = ConfigHelper.get('APP_PUBLIC_URL');
     if (envUrl) {
       return envUrl.replace(/\/+$/, '');
     }
@@ -49,10 +43,9 @@ export class WhatsappService {
     return 'http://localhost:3000';
   }
 
-  async proxyAndConvertImage(imageUrl: string, res: Response): Promise<void> {
+  async proxyAndConvertImage(imageUrl: string): Promise<{ buffer?: Buffer; status: number; contentType?: string }> {
     if (!imageUrl) {
-      res.status(400).send('Image URL query parameter is required');
-      return;
+      return { status: 400 };
     }
 
     try {
@@ -64,9 +57,8 @@ export class WhatsappService {
       });
 
       if (!response.ok) {
-        this.logger.error(`Failed to fetch original image from ${imageUrl}: ${response.status}`);
-        res.status(404).send('Original image not found');
-        return;
+        console.error(`Failed to fetch original image from ${imageUrl}: ${response.status}`);
+        return { status: 404 };
       }
 
       const arrayBuffer = await response.arrayBuffer();
@@ -76,31 +68,33 @@ export class WhatsappService {
         .jpeg({ quality: 85 })
         .toBuffer();
 
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(jpegBuffer);
+      return {
+        buffer: jpegBuffer,
+        status: 200,
+        contentType: 'image/jpeg',
+      };
     } catch (err) {
-      this.logger.error(`Error converting WebP image to JPEG: ${String(err)}`);
-      res.status(500).send('Error processing image');
+      console.error(`Error converting WebP image to JPEG: ${String(err)}`);
+      return { status: 500 };
     }
   }
 
   verifyWebhook(mode?: string, token?: string, challenge?: string): string {
-    const verifyToken = this.configService.get<string>('WHATSAPP_VERIFY_TOKEN');
+    const verifyToken = ConfigHelper.get('WHATSAPP_VERIFY_TOKEN');
 
     if (mode === 'subscribe' && token === verifyToken) {
-      this.logger.log('WhatsApp webhook verified successfully.');
+      console.log('[WhatsappService] WhatsApp webhook verified successfully.');
       return challenge ?? '';
     }
 
-    this.logger.warn('WhatsApp webhook verification failed: Token mismatch.');
-    throw new ForbiddenException('Webhook verification failed: Invalid verify token');
+    console.warn('[WhatsappService] WhatsApp webhook verification failed: Token mismatch.');
+    throw new Error('Webhook verification failed: Invalid verify token');
   }
 
   async markMessageAsReadAndType(messageId: string): Promise<void> {
-    const token = this.configService.get<string>('WHATSAPP_TOKEN');
-    const phoneNumberId = this.configService.get<string>('WHATSAPP_PHONE_NUMBER_ID');
-    const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION') ?? 'v25.0';
+    const token = ConfigHelper.get('WHATSAPP_TOKEN');
+    const phoneNumberId = ConfigHelper.get('WHATSAPP_PHONE_NUMBER_ID');
+    const apiVersion = ConfigHelper.get('WHATSAPP_API_VERSION') ?? 'v25.0';
 
     if (!token || !phoneNumberId || !messageId) {
       return;
@@ -127,12 +121,12 @@ export class WhatsappService {
 
       const data = (await response.json()) as Record<string, unknown>;
       if (response.ok) {
-        this.logger.log(`Marked WhatsApp message ${messageId} as read & typing indicator: ${JSON.stringify(data)}`);
+        console.log(`[WhatsappService] Marked WhatsApp message ${messageId} as read & typing indicator: ${JSON.stringify(data)}`);
       } else {
-        this.logger.warn(`WhatsApp read/typing API returned error ${response.status}: ${JSON.stringify(data)}`);
+        console.warn(`[WhatsappService] WhatsApp read/typing API returned error ${response.status}: ${JSON.stringify(data)}`);
       }
     } catch (err) {
-      this.logger.warn(`Failed to mark message as read and typing: ${String(err)}`);
+      console.warn(`[WhatsappService] Failed to mark message as read and typing: ${String(err)}`);
     }
   }
 
@@ -153,7 +147,7 @@ export class WhatsappService {
 
       if (message.id) {
         if (this.processedMessageIds.has(message.id)) {
-          this.logger.log(`Ignoring duplicate WhatsApp message ID: ${message.id}`);
+          console.log(`[WhatsappService] Ignoring duplicate WhatsApp message ID: ${message.id}`);
           return { status: 'DUPLICATE_MESSAGE' };
         }
         this.processedMessageIds.add(message.id);
@@ -172,7 +166,7 @@ export class WhatsappService {
       const buttonId = (message as any).interactive?.button_reply?.id;
       const contactName = value?.contacts?.[0]?.profile?.name ?? 'User';
 
-      this.logger.log(`Received text message from ${sender}: ${text}`);
+      console.log(`[WhatsappService] Received text message from ${sender}: ${text}`);
 
       const account = this.userService.createOrGetAccount(sender);
 
@@ -313,7 +307,7 @@ export class WhatsappService {
 
       return { status: 'EVENT_RECEIVED' };
     } catch (error) {
-      this.logger.error(`Error processing AI reply: ${String(error)}`);
+      console.error(`[WhatsappService] Error processing AI reply: ${String(error)}`);
       return { status: 'ERROR' };
     }
   }
@@ -325,14 +319,12 @@ export class WhatsappService {
     url: string,
     imageUrl?: string,
   ): Promise<Record<string, unknown>> {
-    const token = this.configService.get<string>('WHATSAPP_TOKEN');
-    const phoneNumberId = this.configService.get<string>('WHATSAPP_PHONE_NUMBER_ID');
-    const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION') ?? 'v25.0';
+    const token = ConfigHelper.get('WHATSAPP_TOKEN');
+    const phoneNumberId = ConfigHelper.get('WHATSAPP_PHONE_NUMBER_ID');
+    const apiVersion = ConfigHelper.get('WHATSAPP_API_VERSION') ?? 'v25.0';
 
     if (!token || !phoneNumberId) {
-      throw new InternalServerErrorException(
-        'WhatsApp API credentials are missing in configuration',
-      );
+      throw new Error('WhatsApp API credentials are missing in configuration');
     }
 
     const formattedPhone = recipientPhone.replace(/[^\d]/g, '');
@@ -383,7 +375,7 @@ export class WhatsappService {
 
     if (!response.ok) {
       if (interactivePayload.header) {
-        this.logger.warn(`CTA URL message with image header failed. Retrying without image header...`);
+        console.warn(`[WhatsappService] CTA URL message with image header failed. Retrying without image header...`);
         delete interactivePayload.header;
 
         const retryResponse = await fetch(apiUrl, {
@@ -403,16 +395,16 @@ export class WhatsappService {
 
         const retryData = (await retryResponse.json()) as Record<string, unknown>;
         if (retryResponse.ok) {
-          this.logger.log(`WhatsApp CTA URL message sent successfully without image header to ${formattedPhone}`);
+          console.log(`[WhatsappService] WhatsApp CTA URL message sent successfully without image header to ${formattedPhone}`);
           return retryData;
         }
       }
 
-      this.logger.error(`Failed to send CTA URL message: ${JSON.stringify(responseData)}`);
+      console.error(`[WhatsappService] Failed to send CTA URL message: ${JSON.stringify(responseData)}`);
       return this.sendMessage({ recipientPhone, messageText: `${bodyText}\n\n${url}` });
     }
 
-    this.logger.log(`WhatsApp CTA URL message sent successfully to ${formattedPhone}`);
+    console.log(`[WhatsappService] WhatsApp CTA URL message sent successfully to ${formattedPhone}`);
     return responseData;
   }
 
@@ -421,14 +413,12 @@ export class WhatsappService {
     bodyText: string,
     buttons: Array<{ id: string; title: string }>,
   ): Promise<Record<string, unknown>> {
-    const token = this.configService.get<string>('WHATSAPP_TOKEN');
-    const phoneNumberId = this.configService.get<string>('WHATSAPP_PHONE_NUMBER_ID');
-    const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION') ?? 'v25.0';
+    const token = ConfigHelper.get('WHATSAPP_TOKEN');
+    const phoneNumberId = ConfigHelper.get('WHATSAPP_PHONE_NUMBER_ID');
+    const apiVersion = ConfigHelper.get('WHATSAPP_API_VERSION') ?? 'v25.0';
 
     if (!token || !phoneNumberId) {
-      throw new InternalServerErrorException(
-        'WhatsApp API credentials are missing in configuration',
-      );
+      throw new Error('WhatsApp API credentials are missing in configuration');
     }
 
     const formattedPhone = recipientPhone.replace(/[^\d]/g, '');
@@ -466,27 +456,23 @@ export class WhatsappService {
     const responseData = (await response.json()) as Record<string, unknown>;
 
     if (!response.ok) {
-      this.logger.error(`Failed to send interactive buttons: ${JSON.stringify(responseData)}`);
-      throw new InternalServerErrorException(
-        `Meta API error: ${(responseData as { error?: { message?: string } }).error?.message ?? 'Unknown error'}`,
-      );
+      console.error(`[WhatsappService] Failed to send interactive buttons: ${JSON.stringify(responseData)}`);
+      throw new Error(`Meta API error: ${(responseData as { error?: { message?: string } }).error?.message ?? 'Unknown error'}`);
     }
 
-    this.logger.log(`Interactive buttons sent successfully to ${formattedPhone}`);
+    console.log(`[WhatsappService] Interactive buttons sent successfully to ${formattedPhone}`);
     return responseData;
   }
 
   async sendMessage(
     dto: SendMessageDto,
   ): Promise<Record<string, unknown>> {
-    const token = this.configService.get<string>('WHATSAPP_TOKEN');
-    const phoneNumberId = this.configService.get<string>('WHATSAPP_PHONE_NUMBER_ID');
-    const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION') ?? 'v25.0';
+    const token = ConfigHelper.get('WHATSAPP_TOKEN');
+    const phoneNumberId = ConfigHelper.get('WHATSAPP_PHONE_NUMBER_ID');
+    const apiVersion = ConfigHelper.get('WHATSAPP_API_VERSION') ?? 'v25.0';
 
     if (!token || !phoneNumberId) {
-      throw new InternalServerErrorException(
-        'WhatsApp API credentials are missing in configuration',
-      );
+      throw new Error('WhatsApp API credentials are missing in configuration');
     }
 
     const formattedPhone = dto.recipientPhone.replace(/[^\d]/g, '');
@@ -513,13 +499,11 @@ export class WhatsappService {
     const responseData = (await response.json()) as Record<string, unknown>;
 
     if (!response.ok) {
-      this.logger.error(`Failed to send message: ${JSON.stringify(responseData)}`);
-      throw new InternalServerErrorException(
-        `Meta API error: ${(responseData as { error?: { message?: string } }).error?.message ?? 'Unknown error'}`,
-      );
+      console.error(`[WhatsappService] Failed to send message: ${JSON.stringify(responseData)}`);
+      throw new Error(`Meta API error: ${(responseData as { error?: { message?: string } }).error?.message ?? 'Unknown error'}`);
     }
 
-    this.logger.log(`WhatsApp message sent successfully to ${formattedPhone}`);
+    console.log(`[WhatsappService] WhatsApp message sent successfully to ${formattedPhone}`);
     return responseData;
   }
 }

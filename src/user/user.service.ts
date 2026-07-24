@@ -1,4 +1,3 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import Database from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -8,12 +7,10 @@ import {
   ChatHistoryTurn,
 } from './interfaces/user-account.interface';
 
-@Injectable()
-export class UserService implements OnModuleInit {
-  private readonly logger = new Logger(UserService.name);
-  private db!: Database.Database;
+export class UserService {
+  private db: Database.Database;
 
-  onModuleInit() {
+  constructor() {
     const dataDir = path.resolve(process.cwd(), 'data');
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
@@ -21,7 +18,7 @@ export class UserService implements OnModuleInit {
 
     const dbPath = path.join(dataDir, 'inkstead.sqlite');
     this.db = new Database(dbPath);
-    this.logger.log(`SQLite database initialized at: ${dbPath}`);
+    console.log(`[UserService] SQLite database initialized at: ${dbPath}`);
 
     this.initTables();
   }

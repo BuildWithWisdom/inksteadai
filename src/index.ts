@@ -1,0 +1,65 @@
+import { Hono } from 'hono';
+import { serve } from '@hono/node-server';
+import { SerperService } from './serper/serper.service';
+import { UserService } from './user/user.service';
+import { QwenService } from './qwen/qwen.service';
+import { WhatsappService } from './whatsapp/whatsapp.service';
+import { WhatsAppWebhookPayload } from './whatsapp/interfaces/whatsapp.interface';
+
+const app = new Hono();
+
+const serperService = new SerperService();
+const userService = new UserService();
+const qwenService = new QwenService(serperService, userService);
+const whatsappService = new WhatsappService(qwenService, userService);
+
+app.get('/whatsapp/webhook', (c) => {
+  const mode = c.req.query('hub.mode');
+  const token = c.req.query('hub.verify_token');
+  const challenge = c.req.query('hub.challenge');
+
+  try {
+    const result = whatsappService.verifyWebhook(mode, token, challenge);
+    return c.text(result);
+  } catch (err) {
+    return c.text('Forbidden', 403);
+  }
+});
+
+app.post('/whatsapp/webhook', async (c) => {
+  const payload = (await c.req.json()) as WhatsAppWebhookPayload;
+  void whatsappService.handleIncomingWebhook(payload);
+  return c.json({ status: 'EVENT_RECEIVED' });
+});
+
+app.get('/whatsapp/image-proxy', async (c) => {
+  const imageUrl = c.req.query('url');
+  if (!imageUrl) {
+    return c.text('Image URL query parameter is required', 400);
+  }
+
+  const result = await whatsappService.proxyAndConvertImage(imageUrl);
+  if (result.status !== 200 || !result.buffer) {
+    return c.text('Image conversion error', result.status as any);
+  }
+
+  c.header('Content-Type', 'image/jpeg');
+  c.header('Cache-Control', 'public, max-age=86400');
+  return c.body(new Uint8Array(result.buffer));
+});
+
+app.post('/whatsapp/send', async (c) => {
+  const body = (await c.req.json()) as { recipientPhone: string; messageText: string };
+  const result = await whatsappService.sendMessage(body);
+  return c.json(result);
+});
+
+const port = Number(process.env.PORT) || 3000;
+console.log(`[Hono Server] Running on http://localhost:${port}`);
+
+serve({
+  fetch: app.fetch,
+  port,
+});
+
+export default app;

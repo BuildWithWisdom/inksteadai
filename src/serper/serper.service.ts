@@ -1,6 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import * as https from 'https';
+import { ConfigHelper } from '../common/config';
 
 export interface SerperSearchResult {
   title: string;
@@ -11,17 +10,12 @@ export interface SerperSearchResult {
   imageUrl?: string;
 }
 
-@Injectable()
 export class SerperService {
-  private readonly logger = new Logger(SerperService.name);
-
-  constructor(private readonly configService: ConfigService) {}
-
   async searchGoogleProducts(query: string): Promise<SerperSearchResult[]> {
-    const apiKey = this.configService.get<string>('SERPER_API_KEY');
+    const apiKey = ConfigHelper.get('SERPER_API_KEY');
 
     if (!apiKey) {
-      this.logger.warn('SERPER_API_KEY is not set in environment configuration.');
+      console.warn('[SerperService] SERPER_API_KEY is not set in environment configuration.');
       return [];
     }
 

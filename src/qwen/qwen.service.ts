@@ -1,18 +1,16 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import * as https from 'https';
 import { SerperService, SerperSearchResult } from '../serper/serper.service';
 import { UserService } from '../user/user.service';
+import { ConfigHelper } from '../common/config';
 
 interface UserSessionData {
   cachedListings: SerperSearchResult[];
   lastSearchOffset: number;
   clarificationTurns: number;
+  lastActiveTopic?: string;
 }
 
-@Injectable()
 export class QwenService {
-  private readonly logger = new Logger(QwenService.name);
   private readonly userSessions = new Map<string, UserSessionData>();
 
   private readonly systemInstruction = `
@@ -44,7 +42,6 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
 `.trim();
 
   constructor(
-    private readonly configService: ConfigService,
     private readonly serperService: SerperService,
     private readonly userService: UserService,
   ) {}
@@ -117,7 +114,7 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
     senderPhone: string,
     userPrompt: string,
   ): Promise<string> {
-    const apiKey = this.configService.get<string>('QWEN_API_KEY');
+    const apiKey = ConfigHelper.get('QWEN_API_KEY');
 
     if (!apiKey) {
       return 'QWEN_API_KEY is missing in configuration. Please check your environment variables.';
@@ -157,32 +154,34 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
 Analyze the user's shopping message and prior conversation context.
 
 User Message: "${userPrompt}"
+Current Active Product Topic: ${session.lastActiveTopic ?? 'None'}
 Prior Context: ${historyContext}
 Clarification Turns So Far: ${session.clarificationTurns}
 
 Rules for "needsSearch":
-- Set to TRUE if the user explicitly asks to search, find, or show live product options (e.g. "search them", "show me", "find them", "search for it", "yes search", "search now", "find options", "show options").
-- Set to TRUE if the user specifies a concrete product, brand, style, or model specification (e.g. "he is slim", "iPhone 16", "running shoes", "Naviforce watch").
+- Set to TRUE if the user explicitly asks to search, find, show options, or see more results (e.g. "more results", "search them", "show me", "find them", "search for it", "yes search", "find options", "show options").
+- Set to TRUE if the user specifies a concrete product, brand, style, or model specification (e.g. "electric iron", "iPhone 16", "running shoes").
 - Set to TRUE if Clarification Turns So Far >= 3 AND user prompt specifies product criteria.
-- Set to FALSE if the user is referencing past chat, asking if you remember, or asking to check previous conversation (e.g. "we were talking about", "do you remember", "check our conversation", "what did I say").
+- Set to FALSE if the user is referencing past chat, asking if you remember, or asking to check previous conversation without requesting a store search.
 - Set to FALSE for greetings, thank you, personal questions, or general chat.
 
 Rules for "needsDbLookup":
-- Set to TRUE if the user asks a question about their stored database record, account details, name, preferences, saved history, or saved settings (e.g. "What is my name?", "What are my saved preferences?", "Where do I live?", "What is my account state?").
+- Set to TRUE if the user asks a question about their stored database record, account details, name, preferences, saved history, or saved settings.
 - Set to FALSE for standard product searches, greetings, or general chat.
 
 Rules for "cleanSearchQuery":
-- Combine product details, gender, style, brand, and model keywords from BOTH the current message AND Prior Context (e.g. if Prior Context mentions "suits for a pastor" and user says "he is slim", output "men slim fit suit").
-- Output ONLY clean searchable product terms (e.g. "men slim fit suit" or "iPhone 14 128GB").
-- STRICTLY DO NOT include price numbers, budgets, currency symbols, or words like "million", "k", "naira", or "below" in cleanSearchQuery!
-- Place all budget limits and price constraints into userConstraints.
+1. If the user explicitly specifies a product or names a specific product from history (e.g. "let's look at suits again"), output that specific product name.
+2. If the user asks a continuation/pagination query ("more results", "show options", "search again") without naming a new product, output the Current Active Product Topic if available.
+3. Output ONLY clean searchable product terms (e.g. "electric iron" or "men slim fit suit").
+4. STRICTLY DO NOT include price numbers, budgets, currency symbols, or words like "million", "k", "naira", or "below" in cleanSearchQuery!
+5. Place all budget limits and price constraints into userConstraints.
 
 JSON format:
 {
   "needsSearch": true,
   "needsDbLookup": false,
-  "cleanSearchQuery": "men slim fit suit",
-  "userConstraints": "Max Budget: 1,500,000 NGN"
+  "cleanSearchQuery": "electric iron",
+  "userConstraints": "budget friendly"
 }
 `.trim();
 
@@ -191,6 +190,21 @@ JSON format:
       needsDbLookup = Boolean(intentResult.needsDbLookup ?? false);
       cleanSearchQuery = String(intentResult.cleanSearchQuery ?? userPrompt);
       userConstraints = String(intentResult.userConstraints ?? '');
+
+      const isGenericQuery =
+        cleanSearchQuery.trim().toLowerCase() === 'more results' ||
+        cleanSearchQuery.trim().toLowerCase() === 'show options' ||
+        cleanSearchQuery.trim().toLowerCase() === 'search more' ||
+        cleanSearchQuery.trim().toLowerCase() === 'more options' ||
+        cleanSearchQuery.trim() === userPrompt.trim();
+
+      if (needsNewSearch) {
+        if (!isGenericQuery) {
+          session.lastActiveTopic = cleanSearchQuery;
+        } else if (session.lastActiveTopic) {
+          cleanSearchQuery = session.lastActiveTopic;
+        }
+      }
 
       if (!needsNewSearch) {
         session.clarificationTurns += 1;
@@ -202,6 +216,7 @@ JSON format:
       console.log(`  needsSearch        : ${needsNewSearch}`);
       console.log(`  needsDbLookup      : ${needsDbLookup}`);
       console.log(`  clarificationTurns : ${session.clarificationTurns}`);
+      console.log(`  lastActiveTopic    : "${session.lastActiveTopic ?? 'None'}"`);
       console.log(`  cleanSearchQuery   : "${cleanSearchQuery}"`);
       console.log(`  userConstraints    : "${userConstraints}"`);
 
