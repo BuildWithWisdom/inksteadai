@@ -25,6 +25,11 @@ CRITICAL NO-PRODUCT-CARDS DIRECTIVE (WHEN LISTINGS = 0):
 - IF NO STORE LISTINGS ARE PROVIDED (0 listings), YOU ARE STRICTLY FORBIDDEN FROM OUTPUTTING ANY PRODUCT CARDS (===PRODUCT_ITEM===) OR ANY URL LINKS.
 - NEVER claim or say that a product "does not exist" or "is not out yet".
 
+CRITICAL TRANSPARENT CLOSEST-MATCH DIRECTIVE (WHEN LISTINGS > 0):
+- Compare the provided store listings against what the user asked for in userConstraints and user message.
+- IF THE STORE LISTINGS DO NOT EXACTLY MATCH ALL USER CONSTRAINTS (e.g. price is slightly higher than requested, or color/store differs), YOU MUST BE TRANSPARENT IN YOUR INTRO SENTENCE (e.g., "I couldn't find an option under ₦900k right now, but here are the closest live options in Nigeria starting from ₦920k:").
+- DO NOT DISCARD CLOSEST LISTINGS! Always show the user the closest live store options so they get actionable product cards.
+
 CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
 - Begin your entire response with EXACTLY 1 short introductory sentence.
 - Separate the introductory sentence and each product item option using the exact delimiter: ===PRODUCT_ITEM===
@@ -125,7 +130,10 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
     console.log(`[User Prompt]: "${userPrompt}"`);
 
     const session = this.getSession(senderPhone);
-    const fullDbHistory = this.userService.getChatHistory(senderPhone, 20);
+    const account = await this.userService.getAccountAsync(senderPhone);
+    const preferredStores = account?.preferredStores ?? [];
+
+    const fullDbHistory = await this.userService.getChatHistoryAsync(senderPhone, 20);
     const priorTurns = fullDbHistory.filter(
       (t, idx) => !(idx === fullDbHistory.length - 1 && t.role === 'user' && t.content === userPrompt),
     );
@@ -156,32 +164,23 @@ Analyze the user's shopping message and prior conversation context.
 User Message: "${userPrompt}"
 Current Active Product Topic: ${session.lastActiveTopic ?? 'None'}
 Prior Context: ${historyContext}
-Clarification Turns So Far: ${session.clarificationTurns}
 
 Rules for "needsSearch":
-- Set to TRUE if the user explicitly asks to search, find, show options, or see more results (e.g. "more results", "search them", "show me", "find them", "search for it", "yes search", "find options", "show options").
-- Set to TRUE if the user specifies a concrete product, brand, style, or model specification (e.g. "electric iron", "iPhone 16", "running shoes").
-- Set to TRUE if Clarification Turns So Far >= 3 AND user prompt specifies product criteria.
-- Set to FALSE if the user is referencing past chat, asking if you remember, or asking to check previous conversation without requesting a store search.
+- Set to TRUE if the user explicitly asks to search, find, show options, or see more results.
+- Set to TRUE if the user specifies a product, brand, style, model, or shopping criteria.
 - Set to FALSE for greetings, thank you, personal questions, or general chat.
 
-Rules for "needsDbLookup":
-- Set to TRUE if the user asks a question about their stored database record, account details, name, preferences, saved history, or saved settings.
-- Set to FALSE for standard product searches, greetings, or general chat.
-
 Rules for "cleanSearchQuery":
-1. If the user explicitly specifies a product or names a specific product from history (e.g. "let's look at suits again"), output that specific product name.
-2. If the user asks a continuation/pagination query ("more results", "show options", "search again") without naming a new product, output the Current Active Product Topic if available.
-3. Output ONLY clean searchable product terms (e.g. "electric iron" or "men slim fit suit").
-4. STRICTLY DO NOT include price numbers, budgets, currency symbols, or words like "million", "k", "naira", or "below" in cleanSearchQuery!
-5. Place all budget limits and price constraints into userConstraints.
+- Output ONLY clean searchable product terms (e.g. "iPhone 14" or "running shoes").
+- STRICTLY DO NOT include price numbers, budgets, currency symbols, or words like "million", "k", "naira", or "less than" in cleanSearchQuery!
+- Place ALL user constraints, budgets, specifications, colors, sizes, materials, or target preferences into userConstraints.
 
 JSON format:
 {
   "needsSearch": true,
   "needsDbLookup": false,
-  "cleanSearchQuery": "electric iron",
-  "userConstraints": "budget friendly"
+  "cleanSearchQuery": "iPhone 14",
+  "userConstraints": "Max Budget: 900,000 NGN"
 }
 `.trim();
 
@@ -206,23 +205,10 @@ JSON format:
         }
       }
 
-      if (!needsNewSearch) {
-        session.clarificationTurns += 1;
-      } else {
-        session.clarificationTurns = 0;
-      }
-
-      console.log(`[Qwen Intent Analysis]:`);
-      console.log(`  needsSearch        : ${needsNewSearch}`);
-      console.log(`  needsDbLookup      : ${needsDbLookup}`);
-      console.log(`  clarificationTurns : ${session.clarificationTurns}`);
-      console.log(`  lastActiveTopic    : "${session.lastActiveTopic ?? 'None'}"`);
-      console.log(`  cleanSearchQuery   : "${cleanSearchQuery}"`);
-      console.log(`  userConstraints    : "${userConstraints}"`);
-
       if (needsNewSearch) {
         console.log('\n==================== [AI PROCEDURE STEP 2: SERPER SHOPPING CALL] ====================');
-        const freshListings = await this.serperService.searchGoogleProducts(cleanSearchQuery);
+        const freshListings = await this.serperService.searchGoogleProducts(cleanSearchQuery, preferredStores);
+
         if (freshListings.length > 0) {
           session.cachedListings = freshListings;
           session.lastSearchOffset = 0;
@@ -250,13 +236,11 @@ JSON format:
 
     let dbContext = '';
     if (needsDbLookup) {
-      const account = this.userService.getAccount(senderPhone);
       if (account) {
-        dbContext = `User Database Record: Name: "${account.name ?? 'Not set'}", Preferred Categories: ${JSON.stringify(account.preferredCategories ?? [])}, Location: "${account.location ?? 'Not set'}", Account State: "${account.state}"`;
+        dbContext = `User Database Record: Name: "${account.name ?? 'Not set'}", Preferred Stores: ${JSON.stringify(account.preferredStores ?? [])}, Preferred Categories: ${JSON.stringify(account.preferredCategories ?? [])}, Location: "${account.location ?? 'Not set'}", Account State: "${account.state}"`;
       } else {
         dbContext = 'User Database Record: No account record found in database.';
       }
-      console.log(`[Database On-Demand Lookup Result]: ${dbContext}`);
     }
 
     console.log('\n==================== [AI PROCEDURE STEP 3: QWEN FINAL SYNTHESIS] ====================');
@@ -264,13 +248,13 @@ JSON format:
 
     let promptContent = '';
     if (availableListings.length > 0) {
-      promptContent = `User Message: "${userPrompt}"\nUser Constraints: ${userConstraints || 'None specified'}\n\nVerified Serper Store Listings:\n${storeContext}\n\nPlease output 1 short introductory sentence, then up to 3 matching product options satisfying ALL user constraints. Include [Image: URL] for each option. Copy each Direct Buy URL EXACTLY as written. Separate the intro and each product option with ===PRODUCT_ITEM===.`;
+      promptContent = `User Message: "${userPrompt}"\nUser Constraints: ${userConstraints || 'None specified'}\nUser Preferred Stores: ${JSON.stringify(preferredStores)}\n\nVerified Serper Store Listings:\n${storeContext}\n\nPlease output 1 short introductory sentence. If exact constraints are met, introduce them. If exact constraints could not be 100% matched, transparently state what couldn't be matched (e.g. "I couldn't find an option under ₦900k, but here are the closest live options in Nigeria starting from ₦920k:"). Then output up to 3 closest product options. Include [Image: URL] for each option. Copy each Direct Buy URL EXACTLY as written. Separate the intro and each product option with ===PRODUCT_ITEM===.`;
     } else if (needsNewSearch) {
-      promptContent = `User Message: "${userPrompt}"\n\nA store search was executed for "${cleanSearchQuery}" but returned 0 live in-stock listings right now. Respond politely in 1 short sentence stating that live listings for those exact criteria were not found. Ask ONLY ONE short question to narrow down brand or budget, and suggest 3-4 popular brand options. STRICTLY DO NOT output any product cards (===PRODUCT_ITEM===) or any URL links.`;
+      promptContent = `User Message: "${userPrompt}"\n\nA store search was executed for "${cleanSearchQuery}" but returned 0 live in-stock listings right now. Respond politely in 1 short sentence stating that live listings matching those exact criteria were not found. Ask ONLY ONE short question to narrow down brand or budget, and suggest 3-4 popular brand options. STRICTLY DO NOT output any product cards (===PRODUCT_ITEM===) or any URL links.`;
     } else if (needsDbLookup) {
       promptContent = `User Message: "${userPrompt}"\n\n${dbContext}\n\nAnswer the user's specific database/account question accurately based strictly on the User Database Record above.`;
     } else {
-      promptContent = `User Message: "${userPrompt}"\n\nThis is a conversational user message (greeting, thank-you, question about prior discussion, or general statement). Respond naturally in 1-2 friendly sentences using the Prior Context above if relevant. STRICTLY DO NOT mention store search, missing listings, or output any product cards or URLs unless explicitly requested.`;
+      promptContent = `User Message: "${userPrompt}"\n\nThis is a conversational user message. Respond naturally in 1-2 friendly sentences. STRICTLY DO NOT output any product cards or URLs unless explicitly requested.`;
     }
 
     const messages = [

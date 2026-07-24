@@ -18,33 +18,16 @@ export class WhatsappService {
 
   private async getPublicUrl(): Promise<string> {
     const envUrl = ConfigHelper.get('APP_PUBLIC_URL');
-    if (envUrl) {
+    if (envUrl && envUrl.startsWith('https://')) {
       return envUrl.replace(/\/+$/, '');
     }
 
-    try {
-      const res = await fetch('http://127.0.0.1:4040/api/tunnels');
-      if (res.ok) {
-        const data = (await res.json()) as {
-          tunnels?: Array<{ public_url?: string }>;
-        };
-        const httpsTunnel = data.tunnels?.find((t) =>
-          t.public_url?.startsWith('https://'),
-        );
-        if (httpsTunnel?.public_url) {
-          return httpsTunnel.public_url.replace(/\/+$/, '');
-        }
-      }
-    } catch {
-      // Fallback if ngrok API is unreachable
-    }
-
-    return 'http://localhost:3000';
+    return 'https://inksteadai.aguowisdom.workers.dev';
   }
 
-  async proxyAndConvertImage(imageUrl: string): Promise<{ buffer?: Buffer; status: number; contentType?: string }> {
+  async proxyAndConvertImage(imageUrl: string): Promise<{ buffer?: Uint8Array; status: number; contentType: string }> {
     if (!imageUrl) {
-      return { status: 400 };
+      return { status: 400, contentType: 'text/plain' };
     }
 
     try {
@@ -57,21 +40,34 @@ export class WhatsappService {
 
       if (!response.ok) {
         console.error(`Failed to fetch original image from ${imageUrl}: ${response.status}`);
-        return { status: 404 };
+        return { status: 404, contentType: 'text/plain' };
       }
 
       const arrayBuffer = await response.arrayBuffer();
-      const inputBuffer = Buffer.from(arrayBuffer);
-      const contentType = response.headers.get('content-type') ?? 'image/jpeg';
+      const inputBytes = new Uint8Array(arrayBuffer);
 
-      return {
-        buffer: inputBuffer,
-        status: 200,
-        contentType,
-      };
+      try {
+        const { PhotonImage } = await import('@cf-wasm/photon/workerd');
+        const inputImage = PhotonImage.new_from_byteslice(inputBytes);
+        const jpegBytes = inputImage.get_bytes_jpeg(85);
+        inputImage.free();
+
+        return {
+          buffer: jpegBytes,
+          status: 200,
+          contentType: 'image/jpeg',
+        };
+      } catch (wasmErr) {
+        console.warn(`[WhatsappService] WASM image conversion fallback: ${String(wasmErr)}`);
+        return {
+          buffer: inputBytes,
+          status: 200,
+          contentType: 'image/jpeg',
+        };
+      }
     } catch (err) {
       console.error(`Error proxying image: ${String(err)}`);
-      return { status: 500 };
+      return { status: 500, contentType: 'text/plain' };
     }
   }
 
@@ -158,11 +154,13 @@ export class WhatsappService {
         await this.markMessageAsReadAndType(message.id);
       }
 
-      const text = message.text?.body?.trim() ?? (message as any).interactive?.button_reply?.id ?? '';
       const buttonId = (message as any).interactive?.button_reply?.id;
+      const buttonTitle = (message as any).interactive?.button_reply?.title;
+      const rawText = message.text?.body?.trim() ?? '';
+      const text = buttonTitle ?? rawText;
       const contactName = value?.contacts?.[0]?.profile?.name ?? 'User';
 
-      console.log(`[WhatsappService] Received text message from ${sender} (${contactName}): ${text}`);
+      console.log(`[WhatsappService] Received message from ${sender} (${contactName}): text="${text}", buttonId="${buttonId ?? 'none'}"`);
 
       let account = await this.userService.getAccountAsync(sender);
 
@@ -171,8 +169,14 @@ export class WhatsappService {
           account = await this.userService.createOrGetAccountAsync(sender);
         }
 
+        const isGreeting =
+          text.toLowerCase() === 'hi' ||
+          text.toLowerCase() === 'hello' ||
+          text.toLowerCase() === 'hey' ||
+          text.toLowerCase() === 'start';
+
         if (account.state === 'AWAITING_NAME') {
-          if (!account.name && text.length > 0 && text.toLowerCase() !== 'hi' && text.toLowerCase() !== 'hello') {
+          if (!buttonId && text.length > 0 && !isGreeting) {
             account = await this.userService.updateAccountAsync(sender, {
               name: text,
               state: 'AWAITING_STORE',

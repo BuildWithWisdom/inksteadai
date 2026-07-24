@@ -10,6 +10,7 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
+    "@cf-wasm/photon": "^0.3.7",
     "@google/genai": "^2.13.0",
     "@hono/node-server": "^1.13.8",
     "better-sqlite3": "^13.0.1",

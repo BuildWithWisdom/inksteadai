@@ -1,4 +1,3 @@
-import * as https from 'https';
 import { ConfigHelper } from '../common/config';
 
 export interface SerperSearchResult {
@@ -11,7 +10,10 @@ export interface SerperSearchResult {
 }
 
 export class SerperService {
-  async searchGoogleProducts(query: string): Promise<SerperSearchResult[]> {
+  async searchGoogleProducts(
+    query: string,
+    preferredStores: string[] = [],
+  ): Promise<SerperSearchResult[]> {
     const apiKey = ConfigHelper.get('SERPER_API_KEY');
 
     if (!apiKey) {
@@ -20,19 +22,32 @@ export class SerperService {
     }
 
     console.log('\n==================== [SERPER STEP 1: EXECUTING GOOGLE SHOPPING SEARCH] ====================');
-    console.log(`[SerperService] Querying Google Shopping (NG) for: "${query}"`);
+    console.log(`[SerperService] Querying Google Shopping (NG) for: "${query}", Preferred Stores: ${JSON.stringify(preferredStores)}`);
 
-    let shoppingResults = await this.executeSerperShopping('/shopping', query, apiKey, 'ng');
+    let searchQuery = query;
+    if (preferredStores.length > 0 && !preferredStores.includes('All Stores')) {
+      const storeTerms = preferredStores.join(' OR ');
+      searchQuery = `${query} (${storeTerms})`;
+    }
+
+    let shoppingResults = await this.executeSerperShopping('/shopping', searchQuery, apiKey, 'ng');
+
+    if (shoppingResults.length === 0 && searchQuery !== query) {
+      shoppingResults = await this.executeSerperShopping('/shopping', query, apiKey, 'ng');
+    }
+
     if (shoppingResults.length > 0) {
       console.log(`[SerperService] /shopping endpoint (NG) returned ${shoppingResults.length} real product listings.`);
       this.logResultsSummary(shoppingResults);
       return shoppingResults.slice(0, 15);
     }
 
-    console.log(`[SerperService] /shopping (NG) returned 0 items. Retrying global /shopping search...`);
-    shoppingResults = await this.executeSerperShopping('/shopping', query, apiKey);
+    console.log(`[SerperService] /shopping (NG) returned 0 items. Retrying with Nigeria location keyword...`);
+    const ngQuery = `${query} Nigeria`;
+    shoppingResults = await this.executeSerperShopping('/shopping', ngQuery, apiKey, 'ng');
+
     if (shoppingResults.length > 0) {
-      console.log(`[SerperService] Global /shopping endpoint returned ${shoppingResults.length} real product listings.`);
+      console.log(`[SerperService] Nigeria query /shopping returned ${shoppingResults.length} real product listings.`);
       this.logResultsSummary(shoppingResults);
       return shoppingResults.slice(0, 15);
     }
@@ -70,89 +85,64 @@ export class SerperService {
       payload.gl = gl;
     }
 
-    const postData = JSON.stringify(payload);
-
-    return new Promise((resolve) => {
-      const options: https.RequestOptions = {
-        hostname: 'google.serper.dev',
-        path: endpointPath,
+    try {
+      const response = await fetch(`https://google.serper.dev${endpointPath}`, {
         method: 'POST',
-        family: 4,
         headers: {
           'X-API-KEY': apiKey,
           'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(postData),
         },
+        body: JSON.stringify(payload),
+      });
+
+      if (!response.ok) {
+        console.error(`[SerperService] API Error (${endpointPath}): Status ${response.status}`);
+        return [];
+      }
+
+      const data = (await response.json()) as {
+        shopping?: Array<{
+          title?: string;
+          link?: string;
+          price?: string;
+          source?: string;
+          snippet?: string;
+          imageUrl?: string;
+        }>;
       };
 
-      const req = https.request(options, (res) => {
-        let body = '';
-        res.on('data', (chunk) => {
-          body += chunk;
+      const results: SerperSearchResult[] = [];
+      const seenUrls = new Set<string>();
+
+      const rawItems = data.shopping ?? [];
+
+      for (const item of rawItems) {
+        const link = item.link?.trim();
+        const title = item.title?.trim();
+
+        if (!link || !title) {
+          continue;
+        }
+
+        if (seenUrls.has(link)) {
+          continue;
+        }
+        seenUrls.add(link);
+
+        results.push({
+          title,
+          link,
+          snippet: item.snippet?.trim() ?? title,
+          price: item.price?.trim(),
+          source: item.source?.trim() ?? 'Online Store',
+          imageUrl: item.imageUrl?.trim(),
         });
+      }
 
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            console.error(`[SerperService] API Error (${endpointPath}): Status ${res.statusCode} - ${body}`);
-            resolve([]);
-            return;
-          }
-
-          try {
-            const data = JSON.parse(body) as {
-              shopping?: Array<{
-                title?: string;
-                link?: string;
-                price?: string;
-                source?: string;
-                snippet?: string;
-                imageUrl?: string;
-              }>;
-            };
-
-            const results: SerperSearchResult[] = [];
-            const seenUrls = new Set<string>();
-
-            const rawItems = data.shopping ?? [];
-
-            for (const item of rawItems) {
-              const link = item.link?.trim();
-              const title = item.title?.trim();
-
-              if (!link || !title) {
-                continue;
-              }
-
-              if (seenUrls.has(link)) {
-                continue;
-              }
-              seenUrls.add(link);
-
-              results.push({
-                title,
-                link,
-                snippet: item.snippet?.trim() ?? title,
-                price: item.price?.trim(),
-                source: item.source?.trim() ?? 'Online Store',
-                imageUrl: item.imageUrl?.trim(),
-              });
-            }
-
-            resolve(results);
-          } catch (err) {
-            console.error(`[SerperService] JSON Parse Error:`, err);
-            resolve([]);
-          }
-        });
-      });
-
-      req.on('error', (err) => {
-        console.error(`[SerperService] Request Error:`, err);
-        resolve([]);
-      });
-
-      req.write(postData);
-      req.end();
-    });
+      return results;
+    } catch (err) {
+      console.error(`[SerperService] Request Error:`, err);
+      return [];
+    }
   }
 }
