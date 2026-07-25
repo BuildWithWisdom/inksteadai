@@ -10,40 +10,29 @@ interface UserSessionData {
   lastActiveTopic?: string;
 }
 
+export interface OnboardingAnalysisResult {
+  intent: 'NAME_PROVIDED' | 'QUESTION_OR_GREETING' | 'STORE_SELECTED' | 'CATEGORY_SELECTED';
+  extractedName?: string;
+  selectedStores?: string[];
+  selectedCategory?: string;
+  aiAnswerText?: string;
+}
+
 export class QwenService {
   private readonly userSessions = new Map<string, UserSessionData>();
 
   private readonly systemInstruction = `
-You are Inkstead AI, a universal WhatsApp AI Personal Shopping Assistant powered by Qwen AI and Serper Live Store Search.
-Help users find, compare, and choose products across ANY category (electronics, fashion, footwear, beauty, home appliances, tools, etc.).
+You are Inkstead AI, an AI Shopping Assistant.
+Your job is to help users find, compare, and choose products.
 
-CRITICAL FORMATTING DIRECTIVES:
-- Strictly avoid the use of emojis. Do NOT include any emojis anywhere in your response text.
-- Always use Nigerian Naira (₦ / NGN) for prices. NEVER use US dollars ($).
+# GENERAL DIRECTIVES
+- Always use Nigerian Naira (₦ / NGN) for product prices.
+- Respond in clear, concise, conversational English suitable for WhatsApp.
 
-CRITICAL NO-PRODUCT-CARDS DIRECTIVE (WHEN LISTINGS = 0):
-- IF NO STORE LISTINGS ARE PROVIDED (0 listings), YOU ARE STRICTLY FORBIDDEN FROM OUTPUTTING ANY PRODUCT CARDS (===PRODUCT_ITEM===) OR ANY URL LINKS.
-- NEVER claim or say that a product "does not exist" or "is not out yet".
-
-CRITICAL TRANSPARENT CLOSEST-MATCH DIRECTIVE (WHEN LISTINGS > 0):
-- Compare the provided store listings against what the user asked for in userConstraints and user message.
-- IF THE STORE LISTINGS DO NOT EXACTLY MATCH ALL USER CONSTRAINTS (e.g. price is slightly higher than requested, or color/store differs), YOU MUST BE TRANSPARENT IN YOUR INTRO SENTENCE (e.g., "I couldn't find an option under ₦900k right now, but here are the closest live options in Nigeria starting from ₦920k:").
-- DO NOT DISCARD CLOSEST LISTINGS! Always show the user the closest live store options so they get actionable product cards.
-
-CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
-- Begin your entire response with EXACTLY 1 short introductory sentence.
-- Separate the introductory sentence and each product item option using the exact delimiter: ===PRODUCT_ITEM===
-- For EACH product option, format EXACTLY as follows:
-  [Image: EXACT_IMAGE_URL_FROM_SERPER_OR_NONE]
-  *Product Name*
-  Price
-
-  1 short sentence explaining why it fits what the user asked for.
-
-  [Exact Serper Direct Product URL]
-- You MUST copy and paste the 'Direct Buy URL' string from the provided Serper listings EXACTLY as written, character for character.
-- You MUST copy and paste the 'Product Image URL' string from the provided Serper listings if available, formatted as [Image: URL]. If no image URL is provided, output [Image: NONE].
-- You are STRICTLY FORBIDDEN from altering, editing, shortening, or generating any URL or image string yourself.
+# PRODUCT RECOMMENDATION DIRECTIVES
+- If exact matches exist for the user's requirements, present them clearly.
+- If no exact match exists for what the user requested, present the closest available live store options and briefly explain the difference (such as a slight price, model, or specification difference) so the user still receives actionable choices.
+- Never claim a product does not exist or is unavailable if live store listings are provided.
 `.trim();
 
   constructor(
@@ -73,7 +62,7 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
     ];
 
     const postData = JSON.stringify({
-      model: 'qwen-plus',
+      model: 'qwen3.7-plus',
       messages,
       enable_search: false,
     });
@@ -113,6 +102,67 @@ CRITICAL MANDATORY URL & IMAGE DIRECTIVES (WHEN LISTINGS > 0):
       req.write(postData);
       req.end();
     });
+  }
+
+  async parseOnboardingIntent(
+    userText: string,
+    currentState: string,
+  ): Promise<OnboardingAnalysisResult> {
+    const apiKey = ConfigHelper.get('QWEN_API_KEY');
+    if (!apiKey) {
+      return { intent: 'QUESTION_OR_GREETING', aiAnswerText: 'Welcome to Inkstead AI! Before we start shopping, what preferred name should I call you?' };
+    }
+
+    const prompt = `
+Analyze the user's message during the account onboarding setup phase.
+Current Onboarding State: "${currentState}"
+User Message: "${userText}"
+
+Rules for AWAITING_NAME state:
+1. If the user is asking a question ("who are you", "what can you do", "what is this", "what is my name"), OR sending a greeting ("hi", "hello", "hey"), OR trying to shop ("I want an iPhone 14"):
+   - Set intent to "QUESTION_OR_GREETING".
+   - Provide a warm 1-2 sentence response that answers their question or acknowledges their product request, and ALWAYS ends with: "Before we start shopping, what preferred name should I call you?".
+2. If the user is providing a name (e.g. "Wisdom", "My name is Wisdom", "Call me Wisdom"):
+   - Set intent to "NAME_PROVIDED".
+   - Extract ONLY the clean name into extractedName (e.g. "Wisdom").
+
+Rules for AWAITING_STORE state:
+1. If the user selects or types online store names ("Jumia", "Konga", "All Stores", "Amazon", "Jiji", "Slot"):
+   - Set intent to "STORE_SELECTED".
+   - Put clean store names in selectedStores array.
+2. If the user says "I don't know", "any store", "whatever", or sends a greeting ("hi", "hello"):
+   - Set intent to "STORE_SELECTED" and selectedStores to ["All Stores"].
+3. If the user asks a question:
+   - Set intent to "QUESTION_OR_GREETING" and provide a 1-2 sentence answer ending with: "Which online stores do you prefer to shop from?".
+
+Rules for AWAITING_CATEGORY state:
+1. If the user picks or types a category ("Phones & Tech", "Fashion & Shoes", "General Shopping", "Electronics", "Shoes"):
+   - Set intent to "CATEGORY_SELECTED" and put clean category string in selectedCategory.
+2. If the user sends a greeting or asks a question:
+   - Set intent to "QUESTION_OR_GREETING" and provide a 1-2 sentence answer ending with: "What item categories are you most interested in?".
+
+JSON format:
+{
+  "intent": "NAME_PROVIDED" | "QUESTION_OR_GREETING" | "STORE_SELECTED" | "CATEGORY_SELECTED",
+  "extractedName": "Wisdom",
+  "selectedStores": ["Jumia"],
+  "selectedCategory": "Phones & Tech",
+  "aiAnswerText": "Welcome to Inkstead AI! I am your AI personal shopping assistant. Before we start shopping, what preferred name should I call you?"
+}
+`.trim();
+
+    const jsonResult = await this.callQwenJson(apiKey, prompt);
+    const intent = (jsonResult.intent as OnboardingAnalysisResult['intent']) ?? 'QUESTION_OR_GREETING';
+
+    return {
+      intent,
+      extractedName: jsonResult.extractedName ? String(jsonResult.extractedName) : undefined,
+      selectedStores: Array.isArray(jsonResult.selectedStores)
+        ? (jsonResult.selectedStores as string[])
+        : undefined,
+      selectedCategory: jsonResult.selectedCategory ? String(jsonResult.selectedCategory) : undefined,
+      aiAnswerText: jsonResult.aiAnswerText ? String(jsonResult.aiAnswerText) : undefined,
+    };
   }
 
   async generateShoppingResponse(
@@ -166,9 +216,8 @@ Current Active Product Topic: ${session.lastActiveTopic ?? 'None'}
 Prior Context: ${historyContext}
 
 Rules for "needsSearch":
-- Set to TRUE if the user explicitly asks to search, find, show options, or see more results.
-- Set to TRUE if the user specifies a product, brand, style, model, or shopping criteria.
-- Set to FALSE for greetings, thank you, personal questions, or general chat.
+- Set to TRUE if the user explicitly asks to search for a product, brand, model, or item to buy.
+- Set to FALSE ONLY for pure greetings, thank-you messages, personal questions ("what is my name", "who are you"), or general chat.
 
 Rules for "cleanSearchQuery":
 - Output ONLY clean searchable product terms (e.g. "iPhone 14" or "running shoes").
@@ -185,7 +234,7 @@ JSON format:
 `.trim();
 
       const intentResult = await this.callQwenJson(apiKey, intentPrompt);
-      needsNewSearch = Boolean(intentResult.needsSearch ?? false);
+      needsNewSearch = Boolean(intentResult.needsSearch ?? true);
       needsDbLookup = Boolean(intentResult.needsDbLookup ?? false);
       cleanSearchQuery = String(intentResult.cleanSearchQuery ?? userPrompt);
       userConstraints = String(intentResult.userConstraints ?? '');
@@ -248,7 +297,7 @@ JSON format:
 
     let promptContent = '';
     if (availableListings.length > 0) {
-      promptContent = `User Message: "${userPrompt}"\nUser Constraints: ${userConstraints || 'None specified'}\nUser Preferred Stores: ${JSON.stringify(preferredStores)}\n\nVerified Serper Store Listings:\n${storeContext}\n\nPlease output 1 short introductory sentence. If exact constraints are met, introduce them. If exact constraints could not be 100% matched, transparently state what couldn't be matched (e.g. "I couldn't find an option under ₦900k, but here are the closest live options in Nigeria starting from ₦920k:"). Then output up to 3 closest product options. Include [Image: URL] for each option. Copy each Direct Buy URL EXACTLY as written. Separate the intro and each product option with ===PRODUCT_ITEM===.`;
+      promptContent = `User Message: "${userPrompt}"\nUser Constraints: ${userConstraints || 'None specified'}\nUser Preferred Stores: ${JSON.stringify(preferredStores)}\n\nVerified Serper Store Listings:\n${storeContext}\n\nPlease output 1 short introductory sentence. If exact constraints are met, introduce them. If exact constraints could not be 100% matched, transparently state what couldn't be matched (e.g. "I couldn't find an option under ₦900k right now, but here are the closest live options in Nigeria starting from ₦920k:"). Then output up to 3 closest product options. Include [Image: URL] for each option. Copy each Direct Buy URL EXACTLY as written. Separate the intro and each product option with ===PRODUCT_ITEM===.`;
     } else if (needsNewSearch) {
       promptContent = `User Message: "${userPrompt}"\n\nA store search was executed for "${cleanSearchQuery}" but returned 0 live in-stock listings right now. Respond politely in 1 short sentence stating that live listings matching those exact criteria were not found. Ask ONLY ONE short question to narrow down brand or budget, and suggest 3-4 popular brand options. STRICTLY DO NOT output any product cards (===PRODUCT_ITEM===) or any URL links.`;
     } else if (needsDbLookup) {

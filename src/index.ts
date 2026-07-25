@@ -46,6 +46,16 @@ app.post('/whatsapp/webhook', async (c) => {
   return c.json({ status: 'EVENT_RECEIVED' });
 });
 
+app.get('/whatsapp/reset-user', async (c) => {
+  const phone = c.req.query('phone');
+  if (!phone) {
+    return c.text('Query parameter "phone" is required (e.g. /whatsapp/reset-user?phone=2349064265399)', 400);
+  }
+
+  await userService.deleteAccountAsync(phone);
+  return c.text(`User account for ${phone} has been wiped cleanly from database.`);
+});
+
 app.get('/whatsapp/image-proxy', async (c) => {
   const imageUrl = c.req.query('url');
   if (!imageUrl) {

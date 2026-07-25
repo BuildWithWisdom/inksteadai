@@ -311,4 +311,18 @@ export class UserService {
     const turns = this.memoryHistory.get(phone) ?? [];
     return turns.slice(-limit);
   }
+
+  async deleteAccountAsync(phone: string): Promise<void> {
+    const kv = this.getKvNamespace();
+    if (kv) {
+      try {
+        await kv.delete(`account:${phone}`);
+        await kv.delete(`history:${phone}`);
+      } catch (err) {
+        console.warn(`[UserService] KV deleteAccount error: ${String(err)}`);
+      }
+    }
+    this.memoryAccounts.delete(phone);
+    this.memoryHistory.delete(phone);
+  }
 }

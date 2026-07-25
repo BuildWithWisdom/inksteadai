@@ -164,27 +164,36 @@ export class WhatsappService {
 
       let account = await this.userService.getAccountAsync(sender);
 
+      const cleanMsg = text.trim().toLowerCase();
+      const isResetRequested =
+        cleanMsg.includes('reset') ||
+        cleanMsg.includes('onboard') ||
+        cleanMsg.includes('start over') ||
+        cleanMsg.includes('re-onboard');
+
+      if (isResetRequested) {
+        await this.userService.deleteAccountAsync(sender);
+        account = await this.userService.createOrGetAccountAsync(sender);
+      }
+
       if (!account || !account.isRegistered) {
         if (!account) {
           account = await this.userService.createOrGetAccountAsync(sender);
         }
 
-        const isGreeting =
-          text.toLowerCase() === 'hi' ||
-          text.toLowerCase() === 'hello' ||
-          text.toLowerCase() === 'hey' ||
-          text.toLowerCase() === 'start';
+        const analysis = await this.qwenService.parseOnboardingIntent(text, account.state);
 
         if (account.state === 'AWAITING_NAME') {
-          if (!buttonId && text.length > 0 && !isGreeting) {
+          if (analysis.intent === 'NAME_PROVIDED' && analysis.extractedName) {
+            const userName = analysis.extractedName;
             account = await this.userService.updateAccountAsync(sender, {
-              name: text,
+              name: userName,
               state: 'AWAITING_STORE',
             });
 
             await this.sendInteractiveButtons(
               sender,
-              `Nice to meet you, ${text}! Which online stores do you prefer to shop from?`,
+              `Nice to meet you, ${userName}! Which online stores do you prefer to shop from?`,
               [
                 { id: 'btn_store_jumia', title: 'Jumia' },
                 { id: 'btn_store_konga', title: 'Konga' },
@@ -193,24 +202,48 @@ export class WhatsappService {
             );
             return { status: 'EVENT_RECEIVED' };
           } else {
+            const replyMsg =
+              analysis.aiAnswerText ??
+              'Welcome to Inkstead AI! I am your AI personal shopping assistant. Before we start shopping, what preferred name should I call you?';
+
             await this.sendMessage({
               recipientPhone: sender,
-              messageText: 'Welcome to Inkstead! What preferred name should I call you?',
+              messageText: replyMsg,
             });
             return { status: 'EVENT_RECEIVED' };
           }
         }
 
         if (account.state === 'AWAITING_STORE') {
-          let preferredStores: string[] = [];
-          if (buttonId === 'btn_store_jumia' || text.toLowerCase() === 'jumia') {
-            preferredStores = ['Jumia'];
-          } else if (buttonId === 'btn_store_konga' || text.toLowerCase() === 'konga') {
-            preferredStores = ['Konga'];
-          } else if (buttonId === 'btn_store_all' || text.toLowerCase() === 'all stores') {
-            preferredStores = ['All Stores'];
-          } else {
-            preferredStores = text.split(/,|&|\s+/).filter((s) => s.length > 1);
+          if (analysis.intent === 'QUESTION_OR_GREETING' && analysis.aiAnswerText) {
+            await this.sendMessage({
+              recipientPhone: sender,
+              messageText: analysis.aiAnswerText,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            await this.sendInteractiveButtons(
+              sender,
+              'Which online stores do you prefer to shop from?',
+              [
+                { id: 'btn_store_jumia', title: 'Jumia' },
+                { id: 'btn_store_konga', title: 'Konga' },
+                { id: 'btn_store_all', title: 'All Stores' },
+              ],
+            );
+            return { status: 'EVENT_RECEIVED' };
+          }
+
+          let preferredStores = analysis.selectedStores ?? [];
+          if (preferredStores.length === 0) {
+            if (buttonId === 'btn_store_jumia' || text.toLowerCase() === 'jumia') {
+              preferredStores = ['Jumia'];
+            } else if (buttonId === 'btn_store_konga' || text.toLowerCase() === 'konga') {
+              preferredStores = ['Konga'];
+            } else if (buttonId === 'btn_store_all' || text.toLowerCase() === 'all stores' || text.toLowerCase().includes('don') || text.toLowerCase().includes('any')) {
+              preferredStores = ['All Stores'];
+            } else {
+              preferredStores = ['All Stores'];
+            }
           }
 
           account = await this.userService.updateAccountAsync(sender, {
@@ -224,7 +257,7 @@ export class WhatsappService {
             [
               { id: 'btn_phones_tech', title: 'Phones & Tech' },
               { id: 'btn_fashion_shoes', title: 'Fashion & Shoes' },
-              { id: 'btn_skip_onboarding', title: 'Skip for now' },
+              { id: 'btn_general_shopping', title: 'General Shopping' },
             ],
           );
           return { status: 'EVENT_RECEIVED' };
@@ -232,14 +265,18 @@ export class WhatsappService {
 
         if (account.state === 'AWAITING_CATEGORY') {
           let categoryPreference = 'General Shopping';
-          if (buttonId === 'btn_phones_tech' || text === 'Phones & Tech') {
+          if (buttonId === 'btn_phones_tech' || text.toLowerCase().includes('phone') || text.toLowerCase().includes('tech')) {
             categoryPreference = 'Phones & Tech';
-          } else if (buttonId === 'btn_fashion_shoes' || text === 'Fashion & Shoes') {
+          } else if (buttonId === 'btn_fashion_shoes' || text.toLowerCase().includes('fashion') || text.toLowerCase().includes('shoe')) {
             categoryPreference = 'Fashion & Shoes';
+          } else if (buttonId === 'btn_general_shopping' || text.toLowerCase().includes('general')) {
+            categoryPreference = 'General Shopping';
+          } else if (analysis.selectedCategory) {
+            categoryPreference = analysis.selectedCategory;
           }
 
           const existingCategories = account.preferredCategories ?? [];
-          if (!existingCategories.includes(categoryPreference) && categoryPreference !== 'General Shopping') {
+          if (!existingCategories.includes(categoryPreference)) {
             existingCategories.push(categoryPreference);
           }
 
@@ -250,10 +287,7 @@ export class WhatsappService {
           });
 
           const userName = account.name ?? contactName;
-          const confirmMsg =
-            categoryPreference !== 'General Shopping'
-              ? `Awesome, ${userName}! Your account is completely set up with preferences for ${categoryPreference}. What product can I help you find today?`
-              : `All set, ${userName}! What product can I help you find today?`;
+          const confirmMsg = `All set, ${userName}! What product can I help you find today?`;
 
           await this.sendMessage({
             recipientPhone: sender,
