@@ -12,6 +12,22 @@
       "id": "b5d830497cba47af9adeddcd53fb48e0"
     }
   ],
+  "queues": {
+    "producers": [
+      {
+        "queue": "whatsapp-webhook-queue",
+        "binding": "WHATSAPP_QUEUE"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "whatsapp-webhook-queue",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3
+      }
+    ]
+  },
   "observability": {
     "enabled": true
   }

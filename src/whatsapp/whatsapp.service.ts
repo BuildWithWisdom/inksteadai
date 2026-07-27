@@ -14,7 +14,7 @@ export class WhatsappService {
   constructor(
     private readonly qwenService: QwenService,
     private readonly userService: UserService,
-  ) {}
+  ) { }
 
   private async getPublicUrl(): Promise<string> {
     const envUrl = ConfigHelper.get('APP_PUBLIC_URL');
@@ -34,7 +34,9 @@ export class WhatsappService {
       const response = await fetch(imageUrl, {
         headers: {
           'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          Referer: 'https://www.google.com/',
         },
       });
 
@@ -45,6 +47,7 @@ export class WhatsappService {
 
       const arrayBuffer = await response.arrayBuffer();
       const inputBytes = new Uint8Array(arrayBuffer);
+      const responseContentType = response.headers.get('content-type') || 'image/jpeg';
 
       try {
         const { PhotonImage } = await import('@cf-wasm/photon/workerd');
@@ -62,7 +65,7 @@ export class WhatsappService {
         return {
           buffer: inputBytes,
           status: 200,
-          contentType: 'image/jpeg',
+          contentType: responseContentType,
         };
       }
     } catch (err) {
@@ -164,18 +167,6 @@ export class WhatsappService {
 
       let account = await this.userService.getAccountAsync(sender);
 
-      const cleanMsg = text.trim().toLowerCase();
-      const isResetRequested =
-        cleanMsg.includes('reset') ||
-        cleanMsg.includes('onboard') ||
-        cleanMsg.includes('start over') ||
-        cleanMsg.includes('re-onboard');
-
-      if (isResetRequested) {
-        await this.userService.deleteAccountAsync(sender);
-        account = await this.userService.createOrGetAccountAsync(sender);
-      }
-
       if (!account || !account.isRegistered) {
         if (!account) {
           account = await this.userService.createOrGetAccountAsync(sender);
@@ -204,7 +195,7 @@ export class WhatsappService {
           } else {
             const replyMsg =
               analysis.aiAnswerText ??
-              'Welcome to Inkstead AI! I am your AI personal shopping assistant. Before we start shopping, what preferred name should I call you?';
+              'Welcome to Inkstead AI! I am your AI personal shopping assistant. What preferred name should I call you?';
 
             await this.sendMessage({
               recipientPhone: sender,
@@ -233,17 +224,17 @@ export class WhatsappService {
             return { status: 'EVENT_RECEIVED' };
           }
 
-          let preferredStores = analysis.selectedStores ?? [];
-          if (preferredStores.length === 0) {
-            if (buttonId === 'btn_store_jumia' || text.toLowerCase() === 'jumia') {
-              preferredStores = ['Jumia'];
-            } else if (buttonId === 'btn_store_konga' || text.toLowerCase() === 'konga') {
-              preferredStores = ['Konga'];
-            } else if (buttonId === 'btn_store_all' || text.toLowerCase() === 'all stores' || text.toLowerCase().includes('don') || text.toLowerCase().includes('any')) {
-              preferredStores = ['All Stores'];
-            } else {
-              preferredStores = ['All Stores'];
-            }
+          let preferredStores: string[] = [];
+          if (buttonId === 'btn_store_jumia' || text.toLowerCase() === 'jumia') {
+            preferredStores = ['Jumia'];
+          } else if (buttonId === 'btn_store_konga' || text.toLowerCase() === 'konga') {
+            preferredStores = ['Konga'];
+          } else if (buttonId === 'btn_store_all' || text.toLowerCase() === 'all stores' || text.toLowerCase().includes('don') || text.toLowerCase().includes('any')) {
+            preferredStores = ['All Stores'];
+          } else if (analysis.selectedStores && analysis.selectedStores.length > 0) {
+            preferredStores = analysis.selectedStores;
+          } else {
+            preferredStores = ['All Stores'];
           }
 
           account = await this.userService.updateAccountAsync(sender, {
@@ -257,26 +248,31 @@ export class WhatsappService {
             [
               { id: 'btn_phones_tech', title: 'Phones & Tech' },
               { id: 'btn_fashion_shoes', title: 'Fashion & Shoes' },
-              { id: 'btn_general_shopping', title: 'General Shopping' },
+              { id: 'btn_skip_onboarding', title: 'Skip for now' },
             ],
           );
           return { status: 'EVENT_RECEIVED' };
         }
 
         if (account.state === 'AWAITING_CATEGORY') {
+          const isSkip =
+            buttonId === 'btn_skip_onboarding' ||
+            analysis.intent === 'SKIP_ONBOARDING' ||
+            text.toLowerCase().includes('skip');
+
           let categoryPreference = 'General Shopping';
-          if (buttonId === 'btn_phones_tech' || text.toLowerCase().includes('phone') || text.toLowerCase().includes('tech')) {
-            categoryPreference = 'Phones & Tech';
-          } else if (buttonId === 'btn_fashion_shoes' || text.toLowerCase().includes('fashion') || text.toLowerCase().includes('shoe')) {
-            categoryPreference = 'Fashion & Shoes';
-          } else if (buttonId === 'btn_general_shopping' || text.toLowerCase().includes('general')) {
-            categoryPreference = 'General Shopping';
-          } else if (analysis.selectedCategory) {
-            categoryPreference = analysis.selectedCategory;
+          if (!isSkip) {
+            if (buttonId === 'btn_phones_tech' || text.toLowerCase().includes('phone') || text.toLowerCase().includes('tech')) {
+              categoryPreference = 'Phones & Tech';
+            } else if (buttonId === 'btn_fashion_shoes' || text.toLowerCase().includes('fashion') || text.toLowerCase().includes('shoe')) {
+              categoryPreference = 'Fashion & Shoes';
+            } else if (analysis.selectedCategory) {
+              categoryPreference = analysis.selectedCategory;
+            }
           }
 
           const existingCategories = account.preferredCategories ?? [];
-          if (!existingCategories.includes(categoryPreference)) {
+          if (!isSkip && !existingCategories.includes(categoryPreference) && categoryPreference !== 'General Shopping') {
             existingCategories.push(categoryPreference);
           }
 
@@ -299,66 +295,59 @@ export class WhatsappService {
 
       await this.userService.addChatTurnAsync(sender, 'user', text);
 
-      const aiResponse = await this.qwenService.generateShoppingResponse(sender, text);
+      const aiResponse = await this.qwenService.generateShoppingResponse(
+        sender,
+        text,
+        async (progressText) => {
+          await this.sendMessage({
+            recipientPhone: sender,
+            messageText: progressText,
+          });
+        },
+      );
 
       await this.userService.addChatTurnAsync(sender, 'assistant', aiResponse);
 
-      const productItems = aiResponse
-        .split('===PRODUCT_ITEM===')
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0);
+      const searchResults = this.qwenService.getLastSearchResults(sender);
 
-      if (productItems.length > 1) {
-        const introMessage = productItems[0];
-        await this.sendMessage({
-          recipientPhone: sender,
-          messageText: introMessage,
-        });
+      if (searchResults && searchResults.length > 0) {
+        const parts = aiResponse.split('===PRODUCTS_SECTION===').map((p) => p.trim());
+        const summaryText = parts[0] || '';
+        const recommendationText = parts[1] || '';
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (summaryText.length > 0) {
+          await this.sendMessage({
+            recipientPhone: sender,
+            messageText: summaryText,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
 
-        for (let i = 1; i < productItems.length; i++) {
-          const rawBlock = productItems[i];
+        for (let i = 0; i < searchResults.length; i++) {
+          const item = searchResults[i];
+          const title = item.title;
+          const priceStr = item.price ? `\nPrice: ${item.price}` : '';
+          const sourceStr = item.source ? `\nStore: ${item.source}` : '';
+          const bodyText = `${title}${priceStr}${sourceStr}`;
+          const imageUrl = item.imageUrl && item.imageUrl !== 'NONE' ? item.imageUrl : undefined;
+          const buyUrl = item.link;
 
-          let imageUrl: string | undefined;
-          const imageMatch = rawBlock.match(/\[Image:\s*(https?:\/\/[^\s\]]+)\]/i);
-          if (imageMatch) {
-            imageUrl = imageMatch[1].trim();
-          }
+          await this.sendCtaUrlMessage(sender, bodyText, 'Visit Store', buyUrl, imageUrl);
 
-          let buyUrl: string | undefined;
-          const urlMatches = Array.from(rawBlock.matchAll(/(https?:\/\/[^\s\]]+)/gi));
-          for (const match of urlMatches) {
-            const foundUrl = match[1].trim();
-            if (foundUrl !== imageUrl) {
-              buyUrl = foundUrl;
-            }
-          }
-
-          let bodyText = rawBlock
-            .replace(/\[Image:[^\]]*\]/gi, '')
-            .trim();
-
-          if (buyUrl) {
-            bodyText = bodyText.replace(buyUrl, '').trim();
-          }
-
-          if (buyUrl) {
-            await this.sendCtaUrlMessage(sender, bodyText, 'Visit Store', buyUrl, imageUrl);
-          } else {
-            await this.sendMessage({
-              recipientPhone: sender,
-              messageText: bodyText,
-            });
-          }
-
-          if (i < productItems.length - 1) {
+          if (i < searchResults.length - 1) {
             await new Promise((resolve) => setTimeout(resolve, 600));
           }
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        if (recommendationText.length > 0) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          await this.sendMessage({
+            recipientPhone: sender,
+            messageText: recommendationText,
+          });
+        }
 
+        await new Promise((resolve) => setTimeout(resolve, 600));
         await this.sendInteractiveButtons(
           sender,
           'How would you like to proceed with your shopping?',
@@ -400,16 +389,20 @@ export class WhatsappService {
     const formattedPhone = recipientPhone.replace(/[^\d]/g, '');
     const apiUrl = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
 
+    const cleanButtonText = buttonText.slice(0, 20);
+    const cleanUrl = url.trim();
+    const cleanBodyText = bodyText.slice(0, 1024);
+
     const interactivePayload: Record<string, unknown> = {
       type: 'cta_url',
       body: {
-        text: bodyText,
+        text: cleanBodyText,
       },
       action: {
         name: 'cta_url',
         parameters: {
-          display_text: buttonText,
-          url: url,
+          display_text: cleanButtonText,
+          url: cleanUrl,
         },
       },
     };

@@ -1,5 +1,4 @@
 import { Hono } from 'hono';
-import { serve } from '@hono/node-server';
 import { SerperService } from './serper/serper.service';
 import { UserService } from './user/user.service';
 import { QwenService } from './qwen/qwen.service';
@@ -37,7 +36,10 @@ app.get('/whatsapp/webhook', (c) => {
 app.post('/whatsapp/webhook', async (c) => {
   const payload = (await c.req.json()) as WhatsAppWebhookPayload;
 
-  if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
+  const queue = (c.env as any)?.WHATSAPP_QUEUE;
+  if (queue && typeof queue.send === 'function') {
+    await queue.send(payload);
+  } else if (c.executionCtx && typeof c.executionCtx.waitUntil === 'function') {
     c.executionCtx.waitUntil(whatsappService.handleIncomingWebhook(payload));
   } else {
     void whatsappService.handleIncomingWebhook(payload);
@@ -69,23 +71,24 @@ app.get('/whatsapp/image-proxy', async (c) => {
 
   c.header('Content-Type', result.contentType ?? 'image/jpeg');
   c.header('Cache-Control', 'public, max-age=86400');
-  return c.body(new Uint8Array(result.buffer));
+  return c.body(result.buffer as any);
 });
 
-app.post('/whatsapp/send', async (c) => {
-  const body = (await c.req.json()) as { recipientPhone: string; messageText: string };
-  const result = await whatsappService.sendMessage(body);
-  return c.json(result);
-});
-
-const port = Number(process.env.PORT) || 3000;
-
-if (process.env.NODE_ENV !== 'production' && typeof process !== 'undefined' && process.release?.name === 'node') {
-  console.log(`[Hono Server] Running on http://localhost:${port}`);
-  serve({
-    fetch: app.fetch,
-    port,
-  });
-}
-
-export default app;
+export default {
+  fetch: app.fetch,
+  async queue(batch: { messages: Array<{ body: WhatsAppWebhookPayload; ack: () => void; retry: () => void }> }, env: any) {
+    if (env) {
+      ConfigHelper.setWorkerEnv(env);
+    }
+    for (const message of batch.messages) {
+      try {
+        console.log('[QueueConsumer] Processing queued WhatsApp message...');
+        await whatsappService.handleIncomingWebhook(message.body);
+        message.ack();
+      } catch (err) {
+        console.error('[QueueConsumer] Error processing queued message:', err);
+        message.retry();
+      }
+    }
+  },
+};

@@ -65,7 +65,7 @@ export class UserService {
     }
   }
 
-  private getKvNamespace(): any {
+  getKvNamespace(): any {
     const kv = ConfigHelper.getKv();
     return kv;
   }

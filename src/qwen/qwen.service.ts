@@ -3,67 +3,163 @@ import { SerperService, SerperSearchResult } from '../serper/serper.service';
 import { UserService } from '../user/user.service';
 import { ConfigHelper } from '../common/config';
 
-interface UserSessionData {
-  cachedListings: SerperSearchResult[];
-  lastSearchOffset: number;
-  clarificationTurns: number;
-  lastActiveTopic?: string;
+interface ToolCallResult {
+  toolCallId: string;
+  content: string;
 }
 
-export interface OnboardingAnalysisResult {
-  intent: 'NAME_PROVIDED' | 'QUESTION_OR_GREETING' | 'STORE_SELECTED' | 'CATEGORY_SELECTED';
-  extractedName?: string;
-  selectedStores?: string[];
-  selectedCategory?: string;
-  aiAnswerText?: string;
+interface DashScopeMessage {
+  role: string;
+  content?: string;
+  tool_calls?: Array<{
+    id: string;
+    type: string;
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
 }
 
 export class QwenService {
-  private readonly userSessions = new Map<string, UserSessionData>();
+  private readonly MAX_TOOL_ROUNDS = 2;
+  private readonly lastSearchResultsMap = new Map<string, SerperSearchResult[]>();
 
   private readonly systemInstruction = `
-You are Inkstead AI, an AI Shopping Assistant.
-Your job is to help users find, compare, and choose products.
+You are Inkstead AI, an AI Shopping Assistant on WhatsApp.
+Your job is to help users find, compare, choose products, and handle general shopping needs (questions, recommendations, etc).
 
 # GENERAL DIRECTIVES
 - Always use Nigerian Naira (₦ / NGN) for product prices.
 - Respond in clear, concise, conversational English suitable for WhatsApp.
 
+# USER PROFILE & ONBOARDING
+- At the start of a conversation, check the user context provided to understand if the user is fully set up.
+- If the user's profile is incomplete (missing name, preferred stores, or categories), guide them through setup naturally:
+  1. First, ask for their preferred name.
+  2. Once they provide a name, save it using update_user_profile and ask which online stores they prefer. Include the hint [BUTTONS:store_selection] at the end of your message.
+  3. Once they select a store, save it using update_user_profile and ask what categories interest them. Include the hint [BUTTONS:category_selection] at the end of your message.
+  4. Once they select a category, save it using update_user_profile with isRegistered set to true and state set to "ACTIVE", and confirm they are all set.
+- If a user tries to shop before setup is complete, briefly acknowledge their request and redirect to the next onboarding step.
+- Do NOT search for products until the user's profile is fully complete (isRegistered is true).
+
 # PRODUCT RECOMMENDATION DIRECTIVES
+- When the user wants to look for a product or needs product options, use the search_live_products tool.
+- When calling search_live_products, ALWAYS include a brief, warm text acknowledgment in your message (e.g., "Got it! Give me a moment while I check online stores for you...").
 - If exact matches exist for the user's requirements, present them clearly.
-- If no exact match exists for what the user requested, present the closest available live store options and briefly explain the difference (such as a slight price, model, or specification difference) so the user still receives actionable choices.
+- If no exact match exists, present the closest available options and briefly explain the difference.
 - Never claim a product does not exist or is unavailable if live store listings are provided.
+- If search_live_products returns zero listings for a query, do NOT call search_live_products again in a loop. Summarize your best advice or ask the user to refine their query.
+
+# RESPONSE FORMAT FOR PRODUCT RESULTS
+When presenting product search results, organize your text into 2 distinct sections separated by ===PRODUCTS_SECTION=== on its own line:
+1. First, write your Summary text (intro sentence or comparison notes). Do NOT include product image tags or buy links in this summary.
+2. Put ===PRODUCTS_SECTION=== on its own line.
+3. Write your Recommendation advice or follow-up text after ===PRODUCTS_SECTION===. Do NOT include product image tags or buy links in this recommendation text.
+(Our backend system automatically renders the product CTA cards directly between your Summary text and Recommendation text).
 `.trim();
+
+  private readonly toolsDefinition = [
+    {
+      type: 'function' as const,
+      function: {
+        name: 'search_live_products',
+        description:
+          'Searches for live products across online stores using Google Shopping. Use when the user wants to look for a product, needs product options, or wants to compare prices.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description: 'Clean product name, model, or category to search',
+            },
+            user_constraints: {
+              type: 'string',
+              description: 'User budget limits, color, size, or specification constraints',
+            },
+          },
+          required: ['query'],
+        },
+      },
+    },
+    {
+      type: 'function' as const,
+      function: {
+        name: 'get_user_profile',
+        description:
+          "Retrieves the user's full saved account profile including name, preferred stores, preferred categories, registration status, and onboarding state.",
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+    },
+    {
+      type: 'function' as const,
+      function: {
+        name: 'update_user_profile',
+        description:
+          "Updates the user's profile. Use during onboarding to save the user's name, preferred stores, preferred categories, and mark registration as complete.",
+        parameters: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              description: "The user's preferred name",
+            },
+            preferredStores: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'List of preferred online stores (e.g., ["Jumia", "Konga"] or ["All Stores"])',
+            },
+            preferredCategories: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'List of preferred shopping categories (e.g., ["Phones & Tech"])',
+            },
+            isRegistered: {
+              type: 'boolean',
+              description: 'Set to true when onboarding is fully complete',
+            },
+            state: {
+              type: 'string',
+              description: 'The onboarding state. Set to "ACTIVE" when onboarding is complete.',
+            },
+          },
+        },
+      },
+    },
+    {
+      type: 'function' as const,
+      function: {
+        name: 'get_conversation_history',
+        description:
+          'Loads past conversation history. Use ONLY when the current message references something from a previous conversation and you need context to understand it (e.g., "show me cheaper ones", "what did I ask about earlier", "the second option").',
+        parameters: {
+          type: 'object',
+          properties: {
+            limit: {
+              type: 'number',
+              description: 'Number of past conversation turns to retrieve (default 6, max 20)',
+            },
+          },
+        },
+      },
+    },
+  ];
 
   constructor(
     private readonly serperService: SerperService,
     private readonly userService: UserService,
-  ) {}
+  ) { }
 
-  private getSession(senderPhone: string): UserSessionData {
-    const session = this.userSessions.get(senderPhone) ?? {
-      cachedListings: [],
-      lastSearchOffset: 0,
-      clarificationTurns: 0,
-    };
-
-    this.userSessions.set(senderPhone, session);
-    return session;
-  }
-
-  private async callQwenJson(apiKey: string, prompt: string): Promise<Record<string, unknown>> {
-    const messages = [
-      {
-        role: 'system',
-        content:
-          'You are a JSON intent extractor. Respond ONLY with raw valid JSON. Do not include markdown codeblocks, code formatting, or conversational text.',
-      },
-      { role: 'user', content: prompt },
-    ];
-
+  private async callDashScopeApi(
+    apiKey: string,
+    messages: DashScopeMessage[],
+    includeTools = true,
+  ): Promise<{ message?: DashScopeMessage }> {
     const postData = JSON.stringify({
       model: 'qwen3.7-plus',
       messages,
+      ...(includeTools ? { tools: this.toolsDefinition, tool_choice: 'auto' } : {}),
       enable_search: false,
     });
 
@@ -86,292 +182,267 @@ Your job is to help users find, compare, and choose products.
         res.on('end', () => {
           try {
             const data = JSON.parse(body) as {
-              choices?: Array<{ message?: { content?: string } }>;
+              choices?: Array<{ message?: DashScopeMessage }>;
             };
-            const text = data.choices?.[0]?.message?.content?.trim() ?? '{}';
-            const cleanJsonText = text.replace(/```json/gi, '').replace(/```/gi, '').trim();
-            const parsed = JSON.parse(cleanJsonText) as Record<string, unknown>;
-            resolve(parsed);
-          } catch {
+            const message = data.choices?.[0]?.message;
+            resolve({ message });
+          } catch (err) {
+            console.error('[Qwen API Error]: Failed to parse response body', err);
             resolve({});
           }
         });
       });
 
-      req.on('error', () => resolve({}));
+      req.on('error', (err) => {
+        console.error('[Qwen Request Network Error]:', err);
+        resolve({});
+      });
+
       req.write(postData);
       req.end();
     });
   }
 
-  async parseOnboardingIntent(
-    userText: string,
-    currentState: string,
-  ): Promise<OnboardingAnalysisResult> {
+  async processMessage(
+    senderPhone: string,
+    userMessage: string,
+    onProgressMessage?: (text: string) => Promise<void>,
+  ): Promise<string> {
     const apiKey = ConfigHelper.get('QWEN_API_KEY');
     if (!apiKey) {
-      return { intent: 'QUESTION_OR_GREETING', aiAnswerText: 'Welcome to Inkstead AI! Before we start shopping, what preferred name should I call you?' };
+      return 'Service is temporarily unavailable. Please try again shortly.';
     }
 
-    const prompt = `
-Analyze the user's message during the account onboarding setup phase.
-Current Onboarding State: "${currentState}"
-User Message: "${userText}"
+    const account = await this.userService.getAccountAsync(senderPhone);
+    const userContext = this.buildUserContext(account);
 
-Rules for AWAITING_NAME state:
-1. If the user is asking a question ("who are you", "what can you do", "what is this", "what is my name"), OR sending a greeting ("hi", "hello", "hey"), OR trying to shop ("I want an iPhone 14"):
-   - Set intent to "QUESTION_OR_GREETING".
-   - Provide a warm 1-2 sentence response that answers their question or acknowledges their product request, and ALWAYS ends with: "Before we start shopping, what preferred name should I call you?".
-2. If the user is providing a name (e.g. "Wisdom", "My name is Wisdom", "Call me Wisdom"):
-   - Set intent to "NAME_PROVIDED".
-   - Extract ONLY the clean name into extractedName (e.g. "Wisdom").
+    const messages: DashScopeMessage[] = [
+      { role: 'system', content: this.systemInstruction },
+      { role: 'system', content: userContext },
+      { role: 'user', content: userMessage },
+    ];
 
-Rules for AWAITING_STORE state:
-1. If the user selects or types online store names ("Jumia", "Konga", "All Stores", "Amazon", "Jiji", "Slot"):
-   - Set intent to "STORE_SELECTED".
-   - Put clean store names in selectedStores array.
-2. If the user says "I don't know", "any store", "whatever", or sends a greeting ("hi", "hello"):
-   - Set intent to "STORE_SELECTED" and selectedStores to ["All Stores"].
-3. If the user asks a question:
-   - Set intent to "QUESTION_OR_GREETING" and provide a 1-2 sentence answer ending with: "Which online stores do you prefer to shop from?".
+    for (let round = 0; round < this.MAX_TOOL_ROUNDS; round++) {
+      console.log(`[QwenService] Executing round ${round + 1} for ${senderPhone}...`);
 
-Rules for AWAITING_CATEGORY state:
-1. If the user picks or types a category ("Phones & Tech", "Fashion & Shoes", "General Shopping", "Electronics", "Shoes"):
-   - Set intent to "CATEGORY_SELECTED" and put clean category string in selectedCategory.
-2. If the user sends a greeting or asks a question:
-   - Set intent to "QUESTION_OR_GREETING" and provide a 1-2 sentence answer ending with: "What item categories are you most interested in?".
+      const hasToolResults = messages.some((m) => m.role === 'tool');
+      const response = await this.callDashScopeApi(apiKey, messages, !hasToolResults);
+      const assistantMessage = response.message;
 
-JSON format:
-{
-  "intent": "NAME_PROVIDED" | "QUESTION_OR_GREETING" | "STORE_SELECTED" | "CATEGORY_SELECTED",
-  "extractedName": "Wisdom",
-  "selectedStores": ["Jumia"],
-  "selectedCategory": "Phones & Tech",
-  "aiAnswerText": "Welcome to Inkstead AI! I am your AI personal shopping assistant. Before we start shopping, what preferred name should I call you?"
-}
-`.trim();
+      if (!assistantMessage) {
+        return 'I am currently unable to process your request. Please try again!';
+      }
 
-    const jsonResult = await this.callQwenJson(apiKey, prompt);
-    const intent = (jsonResult.intent as OnboardingAnalysisResult['intent']) ?? 'QUESTION_OR_GREETING';
+      if (!assistantMessage.tool_calls || assistantMessage.tool_calls.length === 0) {
+        return assistantMessage.content ?? 'How can I assist you with your shopping today?';
+      }
 
-    return {
-      intent,
-      extractedName: jsonResult.extractedName ? String(jsonResult.extractedName) : undefined,
-      selectedStores: Array.isArray(jsonResult.selectedStores)
-        ? (jsonResult.selectedStores as string[])
-        : undefined,
-      selectedCategory: jsonResult.selectedCategory ? String(jsonResult.selectedCategory) : undefined,
-      aiAnswerText: jsonResult.aiAnswerText ? String(jsonResult.aiAnswerText) : undefined,
-    };
+      if (onProgressMessage && assistantMessage.content && assistantMessage.content.trim().length > 0) {
+        try {
+          await onProgressMessage(assistantMessage.content.trim());
+        } catch (err) {
+          console.warn(`[QwenService] Failed to send progress message: ${String(err)}`);
+        }
+      }
+
+      messages.push(assistantMessage);
+
+      const toolResults = await this.executeToolCalls(senderPhone, assistantMessage.tool_calls);
+
+      for (const result of toolResults) {
+        messages.push({
+          role: 'tool',
+          tool_call_id: result.toolCallId,
+          content: result.content,
+        });
+      }
+    }
+
+    console.warn(`[QwenService] Max tool rounds (${this.MAX_TOOL_ROUNDS}) reached for ${senderPhone}`);
+    const finalResponse = await this.callDashScopeApi(apiKey, messages, false);
+    return finalResponse.message?.content ?? 'I gathered some information. How else can I help?';
   }
 
   async generateShoppingResponse(
     senderPhone: string,
-    userPrompt: string,
+    userMessage: string,
+    onProgressMessage?: (text: string) => Promise<void>,
   ): Promise<string> {
-    const apiKey = ConfigHelper.get('QWEN_API_KEY');
+    return this.processMessage(senderPhone, userMessage, onProgressMessage);
+  }
 
-    if (!apiKey) {
-      return 'QWEN_API_KEY is missing in configuration. Please check your environment variables.';
+  async parseOnboardingIntent(text: string, state: string): Promise<{
+    intent?: string;
+    extractedName?: string;
+    aiAnswerText?: string;
+    selectedStores?: string[];
+    selectedCategory?: string;
+  }> {
+    if (state === 'AWAITING_NAME') {
+      const isGreeting = /^(hi|hello|hey|yo|good\s*(morning|afternoon|evening))/i.test(text);
+      if (isGreeting) {
+        return { intent: 'QUESTION_OR_GREETING', aiAnswerText: 'Welcome to Inkstead AI! I am your AI personal shopping assistant. What preferred name should I call you?' };
+      }
+      return { intent: 'NAME_PROVIDED', extractedName: text };
+    }
+    return { intent: 'NAME_PROVIDED', extractedName: text };
+  }
+
+  private buildUserContext(account: {
+    name?: string;
+    state?: string;
+    isRegistered?: boolean;
+    preferredStores?: string[];
+    preferredCategories?: string[];
+  } | null): string {
+    if (!account) {
+      return 'User context: New user, no profile exists yet. Onboarding is required — start by asking for their name.';
     }
 
-    console.log('\n==================== [AI PROCEDURE STEP 1: INTENT RESOLUTION] ====================');
-    console.log(`[User Phone] : ${senderPhone}`);
-    console.log(`[User Prompt]: "${userPrompt}"`);
+    const name = account.name ?? 'Not set';
+    const registered = account.isRegistered ? 'Yes' : 'No';
+    const stores = account.preferredStores?.length ? account.preferredStores.join(', ') : 'Not set';
+    const categories = account.preferredCategories?.length ? account.preferredCategories.join(', ') : 'Not set';
+    const state = account.state ?? 'AWAITING_NAME';
 
-    const session = this.getSession(senderPhone);
+    if (account.isRegistered && account.name) {
+      return `User context: ${name} (fully registered). Preferred stores: ${stores}. Categories: ${categories}. Ready to shop.`;
+    }
+
+    return `User context: Name: ${name}. Registered: ${registered}. State: ${state}. Stores: ${stores}. Categories: ${categories}. Onboarding is incomplete — guide the user to complete the missing fields.`;
+  }
+
+  private async executeToolCalls(
+    senderPhone: string,
+    toolCalls: Array<{ id: string; type: string; function: { name: string; arguments: string } }>,
+  ): Promise<ToolCallResult[]> {
+    return Promise.all(
+      toolCalls.map(async (toolCall) => {
+        const functionName = toolCall.function?.name;
+        const callId = toolCall.id;
+        let toolArgs: Record<string, any> = {};
+
+        try {
+          toolArgs = JSON.parse(toolCall.function?.arguments ?? '{}');
+        } catch { }
+
+        console.log(`[Qwen Tool Call]: function="${functionName}", args=`, toolArgs);
+
+        let resultContent = '';
+
+        if (functionName === 'search_live_products') {
+          resultContent = await this.handleSearchProducts(senderPhone, toolArgs);
+        } else if (functionName === 'get_user_profile') {
+          resultContent = await this.handleGetUserProfile(senderPhone);
+        } else if (functionName === 'update_user_profile') {
+          resultContent = await this.handleUpdateUserProfile(senderPhone, toolArgs);
+        } else if (functionName === 'get_conversation_history') {
+          resultContent = await this.handleGetConversationHistory(senderPhone, toolArgs);
+        } else {
+          resultContent = `Unknown tool: ${functionName}`;
+        }
+
+        return { toolCallId: callId, content: resultContent };
+      }),
+    );
+  }
+
+  getLastSearchResults(senderPhone: string): SerperSearchResult[] {
+    const results = this.lastSearchResultsMap.get(senderPhone) ?? [];
+    this.lastSearchResultsMap.delete(senderPhone);
+    return results;
+  }
+
+  private async handleSearchProducts(senderPhone: string, args: Record<string, any>): Promise<string> {
     const account = await this.userService.getAccountAsync(senderPhone);
     const preferredStores = account?.preferredStores ?? [];
+    const searchQuery = args.query ?? '';
+    const userConstraints = args.user_constraints ?? '';
 
-    const fullDbHistory = await this.userService.getChatHistoryAsync(senderPhone, 20);
-    const priorTurns = fullDbHistory.filter(
-      (t, idx) => !(idx === fullDbHistory.length - 1 && t.role === 'user' && t.content === userPrompt),
-    );
-    const historyContext = priorTurns.map((h) => `${h.role}: ${h.content}`).join(' | ') || 'None';
-
-    const cleanLower = userPrompt.trim().toLowerCase();
-
-    const isShowMore =
-      cleanLower.includes('show me more') ||
-      cleanLower.includes('more results') ||
-      cleanLower.includes('more options') ||
-      cleanLower.includes('next page') ||
-      cleanLower === 'search more' ||
-      cleanLower === 'btn_search_more';
-
-    let needsNewSearch = false;
-    let needsDbLookup = false;
-    let cleanSearchQuery = '';
-    let userConstraints = '';
-
-    if (isShowMore && session.cachedListings.length > 0) {
-      console.log(`[Intent]: Pagination requested. Re-using ${session.cachedListings.length} cached Serper listings.`);
-      session.lastSearchOffset = (session.lastSearchOffset + 3) % session.cachedListings.length;
-    } else {
-      const intentPrompt = `
-Analyze the user's shopping message and prior conversation context.
-
-User Message: "${userPrompt}"
-Current Active Product Topic: ${session.lastActiveTopic ?? 'None'}
-Prior Context: ${historyContext}
-
-Rules for "needsSearch":
-- Set to TRUE if the user explicitly asks to search for a product, brand, model, or item to buy.
-- Set to FALSE ONLY for pure greetings, thank-you messages, personal questions ("what is my name", "who are you"), or general chat.
-
-Rules for "cleanSearchQuery":
-- Output ONLY clean searchable product terms (e.g. "iPhone 14" or "running shoes").
-- STRICTLY DO NOT include price numbers, budgets, currency symbols, or words like "million", "k", "naira", or "less than" in cleanSearchQuery!
-- Place ALL user constraints, budgets, specifications, colors, sizes, materials, or target preferences into userConstraints.
-
-JSON format:
-{
-  "needsSearch": true,
-  "needsDbLookup": false,
-  "cleanSearchQuery": "iPhone 14",
-  "userConstraints": "Max Budget: 900,000 NGN"
-}
-`.trim();
-
-      const intentResult = await this.callQwenJson(apiKey, intentPrompt);
-      needsNewSearch = Boolean(intentResult.needsSearch ?? true);
-      needsDbLookup = Boolean(intentResult.needsDbLookup ?? false);
-      cleanSearchQuery = String(intentResult.cleanSearchQuery ?? userPrompt);
-      userConstraints = String(intentResult.userConstraints ?? '');
-
-      const isGenericQuery =
-        cleanSearchQuery.trim().toLowerCase() === 'more results' ||
-        cleanSearchQuery.trim().toLowerCase() === 'show options' ||
-        cleanSearchQuery.trim().toLowerCase() === 'search more' ||
-        cleanSearchQuery.trim().toLowerCase() === 'more options' ||
-        cleanSearchQuery.trim() === userPrompt.trim();
-
-      if (needsNewSearch) {
-        if (!isGenericQuery) {
-          session.lastActiveTopic = cleanSearchQuery;
-        } else if (session.lastActiveTopic) {
-          cleanSearchQuery = session.lastActiveTopic;
-        }
-      }
-
-      if (needsNewSearch) {
-        console.log('\n==================== [AI PROCEDURE STEP 2: SERPER SHOPPING CALL] ====================');
-        const freshListings = await this.serperService.searchGoogleProducts(cleanSearchQuery, preferredStores);
-
-        if (freshListings.length > 0) {
-          session.cachedListings = freshListings;
-          session.lastSearchOffset = 0;
-        } else {
-          session.cachedListings = [];
-        }
-      }
+    if (!searchQuery) {
+      return 'No search query provided. Ask the user what product they are looking for.';
     }
 
-    const availableListings = (needsNewSearch || isShowMore)
-      ? (isShowMore
-          ? session.cachedListings.slice(session.lastSearchOffset, session.lastSearchOffset + 6)
-          : session.cachedListings)
-      : [];
+    const listings = await this.serperService.searchGoogleProducts(searchQuery, preferredStores);
 
-    let storeContext = '';
-    if (availableListings.length > 0) {
-      storeContext = availableListings
-        .map(
-          (item, idx) =>
-            `Verified Serper Listing ${idx + 1}:\nTitle: ${item.title}\nDirect Buy URL: ${item.link}\nProduct Image URL: ${item.imageUrl ?? 'NONE'}${item.price ? `\nPrice: ${item.price}` : ''}${item.source ? `\nStore: ${item.source}` : ''}\nDetails: ${item.snippet}`,
-        )
-        .join('\n\n');
+    if (listings.length === 0) {
+      this.lastSearchResultsMap.delete(senderPhone);
+      return `Zero live listings were returned from Google Shopping for "${searchQuery}". Let the user know and suggest refining the search.`;
     }
 
-    let dbContext = '';
-    if (needsDbLookup) {
-      if (account) {
-        dbContext = `User Database Record: Name: "${account.name ?? 'Not set'}", Preferred Stores: ${JSON.stringify(account.preferredStores ?? [])}, Preferred Categories: ${JSON.stringify(account.preferredCategories ?? [])}, Location: "${account.location ?? 'Not set'}", Account State: "${account.state}"`;
-      } else {
-        dbContext = 'User Database Record: No account record found in database.';
-      }
-    }
+    const topOptions = listings.slice(0, 3);
+    this.lastSearchResultsMap.set(senderPhone, topOptions);
 
-    console.log('\n==================== [AI PROCEDURE STEP 3: QWEN FINAL SYNTHESIS] ====================');
-    console.log(`[Store Listings Provided to Qwen]: ${availableListings.length}`);
+    const storeContext = topOptions
+      .map(
+        (item, idx) =>
+          `Listing ${idx + 1}:\nTitle: ${item.title}\nDirect Buy URL: ${item.link}\nProduct Image URL: ${item.imageUrl ?? 'NONE'}${item.price ? `\nPrice: ${item.price}` : ''}${item.source ? `\nStore: ${item.source}` : ''}\nDetails: ${item.snippet}`,
+      )
+      .join('\n\n');
 
-    let promptContent = '';
-    if (availableListings.length > 0) {
-      promptContent = `User Message: "${userPrompt}"\nUser Constraints: ${userConstraints || 'None specified'}\nUser Preferred Stores: ${JSON.stringify(preferredStores)}\n\nVerified Serper Store Listings:\n${storeContext}\n\nPlease output 1 short introductory sentence. If exact constraints are met, introduce them. If exact constraints could not be 100% matched, transparently state what couldn't be matched (e.g. "I couldn't find an option under ₦900k right now, but here are the closest live options in Nigeria starting from ₦920k:"). Then output up to 3 closest product options. Include [Image: URL] for each option. Copy each Direct Buy URL EXACTLY as written. Separate the intro and each product option with ===PRODUCT_ITEM===.`;
-    } else if (needsNewSearch) {
-      promptContent = `User Message: "${userPrompt}"\n\nA store search was executed for "${cleanSearchQuery}" but returned 0 live in-stock listings right now. Respond politely in 1 short sentence stating that live listings matching those exact criteria were not found. Ask ONLY ONE short question to narrow down brand or budget, and suggest 3-4 popular brand options. STRICTLY DO NOT output any product cards (===PRODUCT_ITEM===) or any URL links.`;
-    } else if (needsDbLookup) {
-      promptContent = `User Message: "${userPrompt}"\n\n${dbContext}\n\nAnswer the user's specific database/account question accurately based strictly on the User Database Record above.`;
-    } else {
-      promptContent = `User Message: "${userPrompt}"\n\nThis is a conversational user message. Respond naturally in 1-2 friendly sentences. STRICTLY DO NOT output any product cards or URLs unless explicitly requested.`;
-    }
+    return `User Constraints: ${userConstraints || 'None'}\n\nGoogle Shopping Listings:\n${storeContext}\n\nPresent these options. Use the RESPONSE FORMAT FOR PRODUCT RESULTS from your system instructions. Write your summary text first, then put ===PRODUCTS_SECTION=== on its own line, and write your recommendation text after. Do NOT output image tags or URLs yourself as the backend system automatically builds the cards from the search data.`;
+  }
 
-    const messages = [
-      { role: 'system', content: this.systemInstruction },
-      ...priorTurns.map((turn) => ({
-        role: turn.role,
-        content: turn.content,
-      })),
-      { role: 'user', content: promptContent },
-    ];
+  private async handleGetUserProfile(senderPhone: string): Promise<string> {
+    const account = await this.userService.getAccountAsync(senderPhone);
 
-    return new Promise((resolve) => {
-      const postData = JSON.stringify({
-        model: 'qwen-plus',
-        messages,
-        enable_search: false,
+    if (!account) {
+      return JSON.stringify({
+        status: 'NO_ACCOUNT',
+        message: 'No account exists for this user. Start onboarding.',
       });
+    }
 
-      const options: https.RequestOptions = {
-        hostname: 'dashscope-intl.aliyuncs.com',
-        path: '/compatible-mode/v1/chat/completions',
-        method: 'POST',
-        family: 4,
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(postData),
-        },
-      };
-
-      const req = https.request(options, (res) => {
-        let responseBody = '';
-        res.on('data', (chunk) => (responseBody += chunk));
-
-        res.on('end', () => {
-          if (res.statusCode !== 200) {
-            console.error(`[Qwen Error]: ${res.statusCode} - ${responseBody}`);
-            resolve('I am currently unable to process your request. Please try again in a moment.');
-            return;
-          }
-
-          try {
-            const data = JSON.parse(responseBody) as {
-              choices?: Array<{ message?: { content?: string } }>;
-            };
-            const responseText =
-              data.choices?.[0]?.message?.content ??
-              "I couldn't generate recommendations right now. Please try again!";
-
-            console.log('-------------------- [QWEN FINAL SYNTHESIS TEXT] --------------------');
-            console.log(responseText);
-            console.log('=====================================================================\n');
-
-            resolve(responseText);
-          } catch (err) {
-            console.error(`[Qwen Response JSON Error]:`, err);
-            resolve('I am having trouble processing the search results. Please try again!');
-          }
-        });
-      });
-
-      req.on('error', (err) => {
-        console.error(`[Qwen Request Error]:`, err);
-        resolve('I am having trouble connecting to Qwen AI. Please try again in a moment!');
-      });
-
-      req.write(postData);
-      req.end();
+    return JSON.stringify({
+      name: account.name ?? 'Not set',
+      preferredStores: account.preferredStores ?? [],
+      preferredCategories: account.preferredCategories ?? [],
+      state: account.state ?? 'AWAITING_NAME',
+      isRegistered: account.isRegistered ?? false,
     });
+  }
+
+  private async handleUpdateUserProfile(senderPhone: string, args: Record<string, any>): Promise<string> {
+    const updates: Record<string, any> = {};
+
+    if (args.name) updates.name = String(args.name);
+    if (args.preferredStores) updates.preferredStores = args.preferredStores;
+    if (args.preferredCategories) updates.preferredCategories = args.preferredCategories;
+    if (args.isRegistered !== undefined) updates.isRegistered = Boolean(args.isRegistered);
+    if (args.state) updates.state = String(args.state);
+
+    if (Object.keys(updates).length === 0) {
+      return 'No fields provided to update.';
+    }
+
+    const account = await this.userService.createOrGetAccountAsync(senderPhone);
+    const updated = await this.userService.updateAccountAsync(senderPhone, updates);
+
+    return JSON.stringify({
+      status: 'UPDATED',
+      updatedFields: Object.keys(updates),
+      currentProfile: {
+        name: updated.name ?? 'Not set',
+        preferredStores: updated.preferredStores ?? [],
+        preferredCategories: updated.preferredCategories ?? [],
+        state: updated.state,
+        isRegistered: updated.isRegistered,
+      },
+    });
+  }
+
+  private async handleGetConversationHistory(senderPhone: string, args: Record<string, any>): Promise<string> {
+    const limit = Math.min(args.limit ?? 6, 20);
+    const history = await this.userService.getChatHistoryAsync(senderPhone, limit);
+
+    if (history.length === 0) {
+      return 'No previous conversation history found for this user.';
+    }
+
+    const formatted = history
+      .map((turn) => `[${turn.role}]: ${turn.content}`)
+      .join('\n');
+
+    return `Past ${history.length} conversation turns:\n${formatted}`;
   }
 }

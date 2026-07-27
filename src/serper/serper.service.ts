@@ -42,12 +42,12 @@ export class SerperService {
       return shoppingResults.slice(0, 15);
     }
 
-    console.log(`[SerperService] /shopping (NG) returned 0 items. Retrying with Nigeria location keyword...`);
-    const ngQuery = `${query} Nigeria`;
-    shoppingResults = await this.executeSerperShopping('/shopping', ngQuery, apiKey, 'ng');
+    console.log(`[SerperService] /shopping (NG) returned 0 items. Retrying with global Google Shopping (without gl=ng restriction)...`);
+    const globalQuery = `${query} Nigeria`;
+    shoppingResults = await this.executeSerperShopping('/shopping', globalQuery, apiKey);
 
     if (shoppingResults.length > 0) {
-      console.log(`[SerperService] Nigeria query /shopping returned ${shoppingResults.length} real product listings.`);
+      console.log(`[SerperService] Global /shopping query returned ${shoppingResults.length} real product listings.`);
       this.logResultsSummary(shoppingResults);
       return shoppingResults.slice(0, 15);
     }
