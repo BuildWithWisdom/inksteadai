@@ -1,99 +1,290 @@
-<p align="center">
-  <a href="http://nestjs.com/" target="blank"><img src="https://nestjs.com/img/logo-small.svg" width="120" alt="Nest Logo" /></a>
-</p>
+<div align="center">
+  <img src="./public/inkstead-whatsapp-logo.png" alt="Inkstead AI Logo" width="160" style="border-radius: 24px; box-shadow: 0 8px 24px rgba(0,0,0,0.2);" />
+  <h1>Inkstead AI</h1>
+  <p><strong>The Conversational Personal Shopping Assistant on WhatsApp</strong></p>
+  <p><em>Transforming conversational shopping queries into curated product recommendations, real-time pricing, and one-tap purchase cards.</em></p>
 
-[circleci-image]: https://img.shields.io/circleci/build/github/nestjs/nest/master?token=abc123def456
-[circleci-url]: https://circleci.com/gh/nestjs/nest
+  <p>
+    <a href="https://hono.dev"><img src="https://img.shields.io/badge/Framework-Hono-E36002?style=for-the-badge&logo=hono&logoColor=white" alt="Hono" /></a>
+    <a href="https://workers.cloudflare.com"><img src="https://img.shields.io/badge/Runtime-Cloudflare%20Workers-F38020?style=for-the-badge&logo=cloudflare&logoColor=white" alt="Cloudflare Workers" /></a>
+    <a href="https://developers.facebook.com/docs/whatsapp"><img src="https://img.shields.io/badge/Messaging-WhatsApp%20Cloud%20API-25D366?style=for-the-badge&logo=whatsapp&logoColor=white" alt="WhatsApp Cloud API" /></a>
+    <a href="https://typescriptlang.org"><img src="https://img.shields.io/badge/Language-TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript" /></a>
+  </p>
+</div>
 
-  <p align="center">A progressive <a href="http://nodejs.org" target="_blank">Node.js</a> framework for building efficient and scalable server-side applications.</p>
-    <p align="center">
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/v/@nestjs/core.svg" alt="NPM Version" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/l/@nestjs/core.svg" alt="Package License" /></a>
-<a href="https://www.npmjs.com/~nestjscore" target="_blank"><img src="https://img.shields.io/npm/dm/@nestjs/common.svg" alt="NPM Downloads" /></a>
-<a href="https://circleci.com/gh/nestjs/nest" target="_blank"><img src="https://img.shields.io/circleci/build/github/nestjs/nest/master" alt="CircleCI" /></a>
-<a href="https://discord.gg/G7Qnnhy" target="_blank"><img src="https://img.shields.io/badge/discord-online-brightgreen.svg" alt="Discord"/></a>
-<a href="https://opencollective.com/nest#backer" target="_blank"><img src="https://opencollective.com/nest/backers/badge.svg" alt="Backers on Open Collective" /></a>
-<a href="https://opencollective.com/nest#sponsor" target="_blank"><img src="https://opencollective.com/nest/sponsors/badge.svg" alt="Sponsors on Open Collective" /></a>
-  <a href="https://paypal.me/kamilmysliwiec" target="_blank"><img src="https://img.shields.io/badge/Donate-PayPal-ff3f59.svg" alt="Donate us"/></a>
-    <a href="https://opencollective.com/nest#sponsor"  target="_blank"><img src="https://img.shields.io/badge/Support%20us-Open%20Collective-41B883.svg" alt="Support us"></a>
-  <a href="https://twitter.com/nestframework" target="_blank"><img src="https://img.shields.io/twitter/follow/nestframework.svg?style=social&label=Follow" alt="Follow us on Twitter"></a>
-</p>
-  <!--[![Backers on Open Collective](https://opencollective.com/nest/backers/badge.svg)](https://opencollective.com/nest#backer)
-  [![Sponsors on Open Collective](https://opencollective.com/nest/sponsors/badge.svg)](https://opencollective.com/nest#sponsor)-->
+---
 
-## Description
+## Overview
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+Inkstead AI is an intelligent personal shopping assistant built for WhatsApp. Rather than scrolling through dozens of retail tabs, filtering confusing search results, and manually comparing prices, users simply text Inkstead in natural, conversational language.
 
-## Project setup
+Inkstead searches live e-commerce inventories, filters top options tailored to user constraints and preferred retailers, and returns rich WhatsApp Call-to-Action (CTA) cards with live pricing in Nigerian Naira (₦ / NGN), crisp product imagery, and direct merchant purchase links.
 
-```bash
-$ npm install
+<div align="center">
+  <img src="./public/inkstead-product-mockup.png" alt="Inkstead AI WhatsApp Product Mockup" width="380" style="border-radius: 36px; margin: 24px 0; box-shadow: 0 12px 32px rgba(0,0,0,0.15);" />
+</div>
+
+---
+
+## Core Features
+
+- **Conversational WhatsApp Interface**: Native integration with Meta WhatsApp Cloud API (`v25.0`), featuring interactive button menus, typing indicators, and rich Call-to-Action (CTA) URL cards.
+- **Dual-LLM Intelligence (Qwen & Gemini)**:
+  - Powered by Alibaba DashScope Qwen (`qwen3.7-plus`) and Google Gemini for high-precision natural language understanding and autonomous tool execution.
+  - Multi-round agentic function calling (`search_live_products`, `get_user_profile`, `update_user_profile`, `get_conversation_history`).
+- **Live Product Grounding**: Real-time Google Shopping integration via the Serper API targeting Nigerian merchants (`gl=ng`) with fallback grounding, ensuring real items, active stock, and transparent pricing.
+- **Guided 3-Step Onboarding State Machine**: Automatically guides first-time shoppers through personalized setup (Name -> Preferred Stores -> Shopping Categories) before unlocking product recommendations.
+- **Edge-First Serverless Architecture**: Built on Hono running on Cloudflare Workers with Cloudflare Queues (`whatsapp-webhook-queue`) for non-blocking asynchronous webhook ingestion that eliminates Meta 15-second webhook timeout drops.
+- **High-Performance WASM Image Pipeline**: Uses `@cf-wasm/photon` (Rust-compiled WebAssembly) to convert, resize, and proxy live store thumbnails into WhatsApp-compliant JPEG images on the edge (`/whatsapp/image-proxy`).
+- **Dual Persistence Engine**:
+  - **Production**: Cloudflare KV (`INKSTEAD_KV`) for zero-latency serverless state.
+  - **Local Development**: SQLite (`data/inkstead.sqlite`) via `better-sqlite3`.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TD
+    subgraph Client["WhatsApp User"]
+        User["WhatsApp User"]
+    end
+
+    subgraph MetaCloud["Meta WhatsApp Cloud API"]
+        MetaAPI["WhatsApp Cloud API (v25.0)"]
+    end
+
+    subgraph Edge["Cloudflare Workers & Queues (Hono)"]
+        Webhook["POST /whatsapp/webhook"]
+        QueueProducer["WHATSAPP_QUEUE (Producer)"]
+        QueueConsumer["Queue Consumer Worker"]
+        WasmProxy["GET /whatsapp/image-proxy (@cf-wasm/photon)"]
+    end
+
+    subgraph Intelligence["Agentic Brain & Grounding"]
+        Agent["AI Engine (Qwen 3.7 / Gemini)"]
+        Serper["Google Shopping API (Serper)"]
+    end
+
+    subgraph Storage["Persistence Layer"]
+        KV[("Cloudflare KV / Local SQLite")]
+    end
+
+    User -->|"Sends Message / Taps Button"| MetaAPI
+    MetaAPI -->|"Inbound Webhook Event"| Webhook
+    Webhook -->|"Fast ACK (200 OK)"| MetaAPI
+    Webhook -->|"Enqueue Payload"| QueueProducer
+    QueueProducer --> QueueConsumer
+    QueueConsumer -->|"Load Profile & Context"| KV
+    QueueConsumer -->|"Run Agentic Reasoning Loop"| Agent
+    Agent -->|"Live Product Grounding"| Serper
+    Serper -->|"Product Listings & Images"| Agent
+    Agent -->|"Persist Updated State & History"| KV
+    QueueConsumer -->|"Proxy & Optimize Images"| WasmProxy
+    QueueConsumer -->|"Send Interactive CTA Product Cards"| MetaAPI
+    MetaAPI -->|"Deliver Rich Message"| User
 ```
 
-## Compile and run the project
+---
 
-```bash
-# development
-$ npm run start
+## User Onboarding State Machine
 
-# watch mode
-$ npm run start:dev
+Inkstead ensures each shopper receives tailored recommendations by guiding new numbers through a structured onboarding flow:
 
-# production mode
-$ npm run start:prod
+```mermaid
+stateDiagram-v2
+    [*] --> AWAITING_NAME : First message received
+    AWAITING_NAME --> AWAITING_STORE : User provides name
+    AWAITING_STORE --> AWAITING_CATEGORY : User picks store (Jumia / Konga / All)
+    AWAITING_CATEGORY --> ACTIVE : User selects interest (Tech / Fashion / Skip)
+    ACTIVE --> ACTIVE : Live shopping & recommendations active
 ```
 
-## Run tests
+| State | Prompt Sent to User | UI Component | Next State |
+|---|---|---|---|
+| `AWAITING_NAME` | *"Welcome to Inkstead AI! What preferred name should I call you?"* | Text Input | `AWAITING_STORE` |
+| `AWAITING_STORE` | *"Which online stores do you prefer to shop from?"* | Interactive Quick Reply Buttons (`Jumia`, `Konga`, `All Stores`) | `AWAITING_CATEGORY` |
+| `AWAITING_CATEGORY` | *"What item categories are you most interested in?"* | Interactive Quick Reply Buttons (`Phones & Tech`, `Fashion & Shoes`, `Skip`) | `ACTIVE` |
+| `ACTIVE` | Shopping assistant ready for open product searches & comparisons | Interactive CTA URL Cards & Buttons | Ready |
+
+---
+
+## Environment Configuration
+
+Create a `.env` file in the root directory modeled after `.env.example`:
 
 ```bash
-# unit tests
-$ npm run test
-
-# e2e tests
-$ npm run test:e2e
-
-# test coverage
-$ npm run test:cov
+cp .env.example .env
 ```
 
-## Deployment
+### Environment Variables Reference
 
-When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
+| Variable | Required | Description | Example |
+|---|:---:|---|---|
+| `WHATSAPP_TOKEN` | **Yes** | Meta WhatsApp Cloud API System User Access Token | `EAAx...` |
+| `WHATSAPP_PHONE_NUMBER_ID` | **Yes** | Phone Number ID from WhatsApp App Dashboard | `109283746501928` |
+| `WHATSAPP_VERIFY_TOKEN` | **Yes** | Custom webhook secret token for Meta handshake verification | `inkstead_verify_secret` |
+| `WHATSAPP_API_VERSION` | No | Graph API version (default: `v25.0`) | `v25.0` |
+| `APP_PUBLIC_URL` | **Yes** | Public HTTPS base URL used for image proxying | `https://inksteadai.aguowisdom.workers.dev` |
+| `QWEN_API_KEY` | **Yes** | Alibaba DashScope API Key for Qwen 3.7 | `sk-dashscope-...` |
+| `GEMINI_API_KEY` | Optional | Google Gemini API Key | `AIzaSy...` |
+| `GEMINI_MODEL` | Optional | Gemini model identifier (default: `gemini-3.5-flash-lite`) | `gemini-3.5-flash-lite` |
+| `SERPER_API_KEY` | **Yes** | Serper Google Shopping Search API Key | `serper_key_...` |
+| `PORT` | No | Local development HTTP port (default: `3000`) | `3000` |
 
-If you are looking for a cloud-based platform to deploy your NestJS application, check out [Mau](https://mau.nestjs.com), our official platform for deploying NestJS applications on AWS. Mau makes deployment straightforward and fast, requiring just a few simple steps:
+---
 
+## Quickstart & Local Development
+
+### 1. Prerequisites
+- **Node.js**: `v20.x` or higher
+- **Package Manager**: `npm`
+- **Tunneling Tool**: [ngrok](https://ngrok.com/) (to expose your local port to Meta's webhook)
+- **Meta for Developers Account**: An active WhatsApp Business app
+
+### 2. Install Dependencies
 ```bash
-$ npm install -g @nestjs/mau
-$ mau deploy
+npm install
 ```
 
-With Mau, you can deploy your application in just a few clicks, allowing you to focus on building features rather than managing infrastructure.
+### 3. Start Local Development Server
+```bash
+npm run dev
+```
+The server starts at `http://localhost:3000` using `tsx watch src/index.ts` with local SQLite storage at `data/inkstead.sqlite`.
 
-## Resources
+### 4. Expose Local Webhook with ngrok
+```bash
+ngrok http 3000
+```
+Copy the secure URL generated (e.g., `https://abc123.ngrok-free.app`).
 
-Check out a few resources that may come in handy when working with NestJS:
+### 5. Configure Meta WhatsApp Cloud API Webhook
+1. Go to the [Meta Developer Dashboard](https://developers.facebook.com/).
+2. Select your WhatsApp App -> **WhatsApp** -> **Configuration**.
+3. In **Webhook**, click **Edit**:
+   - **Callback URL**: `https://<your-ngrok-domain>/whatsapp/webhook`
+   - **Verify Token**: The exact value set in your `WHATSAPP_VERIFY_TOKEN`.
+4. Click **Verify and Save**.
+5. Under **Webhook fields**, click **Manage** and subscribe to **`messages`**.
 
-- Visit the [NestJS Documentation](https://docs.nestjs.com) to learn more about the framework.
-- For questions and support, please visit our [Discord channel](https://discord.gg/G7Qnnhy).
-- To dive deeper and get more hands-on experience, check out our official video [courses](https://courses.nestjs.com/).
-- Deploy your application to AWS with the help of [NestJS Mau](https://mau.nestjs.com) in just a few clicks.
-- Visualize your application graph and interact with the NestJS application in real-time using [NestJS Devtools](https://devtools.nestjs.com).
-- Need help with your project (part-time to full-time)? Check out our official [enterprise support](https://enterprise.nestjs.com).
-- To stay in the loop and get updates, follow us on [X](https://x.com/nestframework) and [LinkedIn](https://linkedin.com/company/nestjs).
-- Looking for a job, or have a job to offer? Check out our official [Jobs board](https://jobs.nestjs.com).
+---
 
-## Support
+## Cloudflare Workers Deployment
 
-Nest is an MIT-licensed open source project. It can grow thanks to the sponsors and support by the amazing backers. If you'd like to join them, please [read more here](https://docs.nestjs.com/support).
+Inkstead is configured for instant deployment via Cloudflare Workers and Cloudflare Queues:
 
-## Stay in touch
+### 1. Authenticate Wrangler CLI
+```bash
+npx wrangler login
+```
 
-- Author - [Kamil Myśliwiec](https://twitter.com/kammysliwiec)
-- Website - [https://nestjs.com](https://nestjs.com/)
-- Twitter - [@nestframework](https://twitter.com/nestframework)
+### 2. Provision Cloudflare KV & Queues
+Ensure the KV namespace and Queues match `wrangler.jsonc`:
+```bash
+# Create KV Namespace
+npx wrangler kv namespace create INKSTEAD_KV
+
+# Create WhatsApp Queue
+npx wrangler queues create whatsapp-webhook-queue
+```
+
+### 3. Deploy to the Edge
+```bash
+npm run deploy
+```
+
+Set your production secrets via Wrangler:
+```bash
+npx wrangler secret put WHATSAPP_TOKEN
+npx wrangler secret put WHATSAPP_PHONE_NUMBER_ID
+npx wrangler secret put WHATSAPP_VERIFY_TOKEN
+npx wrangler secret put QWEN_API_KEY
+npx wrangler secret put SERPER_API_KEY
+npx wrangler secret put APP_PUBLIC_URL
+```
+
+---
+
+## API Endpoints
+
+### 1. Webhook Verification
+- **Endpoint**: `GET /whatsapp/webhook`
+- **Description**: Handles Meta's initial handshake verification using `hub.mode`, `hub.verify_token`, and `hub.challenge`.
+
+### 2. Webhook Event Ingestion
+- **Endpoint**: `POST /whatsapp/webhook`
+- **Description**: Receives real-time WhatsApp incoming messages and button interactions, offloading them to `WHATSAPP_QUEUE` for resilient processing.
+
+### 3. Image Conversion Proxy
+- **Endpoint**: `GET /whatsapp/image-proxy?url=<encoded_image_url>`
+- **Description**: Downloads external e-commerce product thumbnails, transforms them via WebAssembly (`@cf-wasm/photon`), and streams optimized JPEG bytes compatible with WhatsApp CTA media headers.
+
+### 4. Test Account Reset Utility
+- **Endpoint**: `GET /whatsapp/reset-user?phone=<phone_number>`
+- **Description**: Administrative helper to wipe a specific phone number's onboarding status and history from KV / SQLite for clean testing.
+- **Example**:
+  ```bash
+  curl "http://localhost:3000/whatsapp/reset-user?phone=2348012345678"
+  ```
+
+---
+
+## Project Structure
+
+```
+inksteadai/
+├── public/
+│   ├── inkstead-product-mockup.png # Phone interface product demonstration
+│   └── inkstead-whatsapp-logo.png   # Project brand asset
+├── data/
+│   └── inkstead.sqlite             # Local SQLite database (development)
+├── src/
+│   ├── index.ts                    # Hono application & Cloudflare Worker entrypoint
+│   ├── common/
+│   │   └── config.ts               # Environment configuration helper (Worker env & dotenv)
+│   ├── qwen/
+│   │   └── qwen.service.ts         # Qwen 3.7 & Gemini LLM agent, tools, & intent parsing
+│   ├── serper/
+│   │   └── serper.service.ts       # Google Shopping product search & filtering
+│   ├── user/
+│   │   ├── interfaces/
+│   │   │   └── user-account.interface.ts # Account and chat history type definitions
+│   │   └── user.service.ts         # Dual persistence layer (SQLite + Cloudflare KV)
+│   └── whatsapp/
+│       ├── dto/
+│       │   └── send-message.dto.ts # Validation DTOs
+│       ├── interfaces/
+│       │   └── whatsapp.interface.ts     # Meta Cloud API webhook payload types
+│       └── whatsapp.service.ts     # Meta API client, CTA cards, interactive buttons, & WASM proxy
+├── package.json                    # Project dependencies & scripts
+├── tsconfig.json                   # TypeScript configuration
+└── wrangler.jsonc                  # Cloudflare Workers, KV, & Queue bindings
+```
+
+---
+
+## Roadmap
+
+- [x] **Phase 1: WhatsApp Shopping Assistant MVP**
+  - [x] Cloudflare Workers + Hono serverless core
+  - [x] DashScope Qwen 3.7 & Gemini conversational reasoning
+  - [x] Live Google Shopping search via Serper (Nigeria targeted)
+  - [x] 3-step onboarding flow with interactive button selection
+  - [x] Interactive CTA URL cards with WebAssembly image optimization
+  - [x] Cloudflare Queues asynchronous message decoupling
+- [ ] **Phase 2: Checkout & Order Delegation**
+  - [ ] "Buy for me" automated checkout delegation
+  - [ ] Cart summary & payment checkout via Paystack / Flutterwave
+- [ ] **Phase 3: Smart Monitoring & Alerts**
+  - [ ] Automated price drop and back-in-stock alerts
+  - [ ] Saved wishlist & gift registry management
+- [ ] **Phase 4: Multi-Channel & Regional Scale**
+  - [ ] Expansion to additional African and emerging markets
+  - [ ] Multi-currency support (USD, KES, GHS, ZAR)
+
+---
 
 ## License
 
-Nest is [MIT licensed](https://github.com/nestjs/nest/blob/master/LICENSE).
-# inksteadai
+This project is licensed under the [MIT License](LICENSE).
