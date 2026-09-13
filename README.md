@@ -45,44 +45,64 @@ Inkstead searches live e-commerce inventories, filters top options tailored to u
 ## System Architecture
 
 ```mermaid
-flowchart TD
-    subgraph Client["WhatsApp User"]
-        User["WhatsApp User"]
+flowchart LR
+    U["WhatsApp User<br/>Text / Button Tap"]
+    --> M["Meta Cloud API<br/>v25.0 Graph API"]
+    --> W["Cloudflare Worker<br/>Hono Serverless"]
+    --> Q["Cloudflare Queue<br/>Async Decoupling"]
+    --> AI["AI Agent Engine<br/>Qwen 3.7 / Gemini"]
+    --> S["Google Shopping<br/>Serper (gl=ng)"]
+    --> CTA["WhatsApp CTA Cards<br/>Interactive Store Links"]
+
+    style U fill:#0284c7,stroke:#38bdf8,stroke-width:2px,color:#ffffff
+    style M fill:#16a34a,stroke:#4ade80,stroke-width:2px,color:#ffffff
+    style W fill:#ea580c,stroke:#fb923c,stroke-width:2px,color:#ffffff
+    style Q fill:#d97706,stroke:#facc15,stroke-width:2px,color:#ffffff
+    style AI fill:#9333ea,stroke:#c084fc,stroke-width:2px,color:#ffffff
+    style S fill:#0891b2,stroke:#22d3ee,stroke-width:2px,color:#ffffff
+    style CTA fill:#16a34a,stroke:#4ade80,stroke-width:2px,color:#ffffff
+```
+
+```mermaid
+sequenceDiagram
+    autonumber
+
+    box rgb(8, 47, 73) User & Messaging
+    actor User as WhatsApp User
+    participant Meta as Meta Cloud API
     end
 
-    subgraph MetaCloud["Meta WhatsApp Cloud API"]
-        MetaAPI["WhatsApp Cloud API (v25.0)"]
+    box rgb(67, 20, 7) Cloudflare Edge
+    participant Worker as Cloudflare Worker (Hono)
+    participant Queue as Cloudflare Queue
     end
 
-    subgraph Edge["Cloudflare Workers & Queues (Hono)"]
-        Webhook["POST /whatsapp/webhook"]
-        QueueProducer["WHATSAPP_QUEUE (Producer)"]
-        QueueConsumer["Queue Consumer Worker"]
-        WasmProxy["GET /whatsapp/image-proxy (@cf-wasm/photon)"]
+    box rgb(59, 7, 100) AI & Grounding
+    participant Agent as AI Engine (Qwen / Gemini)
+    participant Serper as Google Shopping (Serper)
     end
 
-    subgraph Intelligence["Agentic Brain & Grounding"]
-        Agent["AI Engine (Qwen 3.7 / Gemini)"]
-        Serper["Google Shopping API (Serper)"]
+    box rgb(20, 83, 45) Storage
+    participant Storage as Cloudflare KV / SQLite
     end
 
-    subgraph Storage["Persistence Layer"]
-        KV[("Cloudflare KV / Local SQLite")]
-    end
+    User->>Meta: "Search iPhone 16 under ₦2,000,000"
+    Meta->>Worker: POST /whatsapp/webhook
+    Worker-->>Meta: 200 OK (Fast ACK)
+    Worker->>Queue: Enqueue Webhook Event
 
-    User -->|"Sends Message / Taps Button"| MetaAPI
-    MetaAPI -->|"Inbound Webhook Event"| Webhook
-    Webhook -->|"Fast ACK (200 OK)"| MetaAPI
-    Webhook -->|"Enqueue Payload"| QueueProducer
-    QueueProducer --> QueueConsumer
-    QueueConsumer -->|"Load Profile & Context"| KV
-    QueueConsumer -->|"Run Agentic Reasoning Loop"| Agent
-    Agent -->|"Live Product Grounding"| Serper
-    Serper -->|"Product Listings & Images"| Agent
-    Agent -->|"Persist Updated State & History"| KV
-    QueueConsumer -->|"Proxy & Optimize Images"| WasmProxy
-    QueueConsumer -->|"Send Interactive CTA Product Cards"| MetaAPI
-    MetaAPI -->|"Deliver Rich Message"| User
+    critical Async Processing & Live Grounding
+        Queue->>Worker: Consume Queued Event
+        Worker->>Storage: Load Profile & History
+        Storage-->>Worker: Account Preferences
+        Worker->>Agent: Run Agentic Reasoning Loop
+        Agent->>Serper: Query Google Shopping (gl=ng)
+        Serper-->>Agent: Live Listings, Prices (₦), & Images
+        Agent-->>Worker: Match Findings & Recommendations
+        Worker->>Storage: Save Turn & Updated Profile
+        Worker->>Meta: Send Interactive CTA Cards
+        Meta->>User: Deliver WhatsApp Product Cards
+    end
 ```
 
 ---
@@ -92,12 +112,16 @@ flowchart TD
 Inkstead ensures each shopper receives tailored recommendations by guiding new numbers through a structured onboarding flow:
 
 ```mermaid
-stateDiagram-v2
-    [*] --> AWAITING_NAME : First message received
-    AWAITING_NAME --> AWAITING_STORE : User provides name
-    AWAITING_STORE --> AWAITING_CATEGORY : User picks store (Jumia / Konga / All)
-    AWAITING_CATEGORY --> ACTIVE : User selects interest (Tech / Fashion / Skip)
-    ACTIVE --> ACTIVE : Live shopping & recommendations active
+flowchart LR
+    S1["<strong>Step 1</strong><br/>Capture Name<br/><code>AWAITING_NAME</code>"]
+    --> S2["<strong>Step 2</strong><br/>Store Preference<br/><code>AWAITING_STORE</code>"]
+    --> S3["<strong>Step 3</strong><br/>Category Preference<br/><code>AWAITING_CATEGORY</code>"]
+    --> S4["<strong>Step 4</strong><br/>Active Shopper<br/><code>ACTIVE</code>"]
+
+    style S1 fill:#0284c7,stroke:#38bdf8,stroke-width:2px,color:#ffffff
+    style S2 fill:#4f46e5,stroke:#818cf8,stroke-width:2px,color:#ffffff
+    style S3 fill:#9333ea,stroke:#c084fc,stroke-width:2px,color:#ffffff
+    style S4 fill:#16a34a,stroke:#4ade80,stroke-width:2px,color:#ffffff
 ```
 
 | State | Prompt Sent to User | UI Component | Next State |
